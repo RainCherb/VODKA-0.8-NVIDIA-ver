@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>VODKA 0.8 • Сравнение кадров</title>
+<style>
+*{box-sizing:border-box}html{background:#0d1218;color:#eff4fa;color-scheme:dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:970px;margin:auto;padding:28px 20px 60px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(25px,4vw,36px);line-height:1.2;letter-spacing:-.03em}h2{font-size:20px}
+header{margin-bottom:26px}header b{font-size:13px;font-weight:650;letter-spacing:.13em;color:#9be0c5;display:block;margin-bottom:10px}
+p,li,small,summary,.muted{color:#b4c1ce}small{display:block;font-size:13px;margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.box,.sheet,details{border:1px solid #2e3b4b;border-radius:13px;background:#151e29;padding:18px}
+.box{border-top:3px solid #87bffe}.box:last-child{border-top-color:#7ed9ad}.box strong{display:block;font-size:19px}
+input,select,button{font:inherit;max-width:100%}input{font-size:14px;color:#c5d3df;margin:12px 0 5px}
+input::file-selector-button,button{border:none;background:#dce7f4;color:#142331;cursor:pointer;padding:9px 14px;border-radius:7px;font:inherit;font-weight:650;margin-right:8px}input::file-selector-button:hover,button:hover{background:#fff}
+select{display:block;margin:8px 0;padding:7px;background:#0d151e;border:1px solid #58677a;border-radius:6px}label,small{overflow-wrap:anywhere}
+#status{font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}#status.error,.warning{color:#fed494}.warning{margin:4px 0}
+.sheet{margin:22px 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;border-bottom:1px solid #2b3a4b;padding:8px}th{font-size:14px;color:#b9c9d9}td:first-child,th:first-child{text-align:left;padding-left:0}td:nth-child(2),th:nth-child(2){color:#9dccff}td:nth-child(3),th:nth-child(3){color:#8fe5bb}
+.focus td{font-weight:650;background:#1a2938}.good{color:#90e6bc}.bad{color:#ffc396}#warn{margin:15px 0}#details{padding-left:18px;margin:10px 0 20px}
+summary{cursor:pointer;color:#d9e7fa;font-weight:600}li{margin:6px 0}details p{font-size:14px;margin:12px 0 0}code{color:#e6effc;overflow-wrap:anywhere}
+@media(max-width:640px){.grid{grid-template-columns:1fr}body{padding:18px 12px}.sheet,.box,details{padding:14px}td,th{font-size:14px;padding:7px}}
+</style>
+</head>
+<body>
+<header>
+<b>VODKA 0.8 &nbsp; / &nbsp; ЛОКАЛЬНЫЙ АНАЛИЗ</b>
+<h1>Сравнение времени кадра</h1>
+<p>Выберите покадровые CSV из PresentMon. Файлы обрабатываются в браузере и никуда не отправляются.</p>
+</header>
+<details>
+<summary>Как получить сопоставимые записи</summary>
+<ol>
+<li>На одном ПК зафиксируйте разрешение, масштаб рендера, DLSS, RT, текстуры, VSync, лимит FPS, драйвер и план питания. Отключите генерацию кадров в обеих версиях.</li>
+<li>Выберите процесс <code>vodka.exe</code> в PresentMon. После прогрева запишите одинаковую поездку по 90–120 секунд, без меню и переключения окон. Не исключайте пропущенные кадры. Сравнивайте холодный запуск отдельно.</li>
+<li>Повторите минимум трижды для каждой сборки, чередуя порядок. Сохраните покадровые CSV, а не сводку. Выберите по одному файлу или одинаковое число записей с обеих сторон.</li>
+<li>Если есть несколько потоков, выберите игровую цепочку вывода для каждого файла. Её адрес может меняться при перезапуске. Если не уверены в выборе, не считайте результат доказательством.</li>
+</ol>
+</details>
+<div class="grid">
+<section class="box"><label><strong>A &nbsp;·&nbsp; Базовая версия</strong>VODKA 0.7.7<br><input type="file" id="a" accept=".csv,text/csv" multiple aria-label="CSV базовой версии"></label><div id="aChoices"></div></section>
+<section class="box"><label><strong>B &nbsp;·&nbsp; Новая версия</strong>VODKA 0.8<br><input type="file" id="b" accept=".csv,text/csv" multiple aria-label="CSV новой версии"></label><div id="bChoices"></div></section>
+</div>
+<p role="status" id="status">Для начала выберите файлы A и B.</p>
+<section class="sheet" hidden id="results">
+<h2 id="caption"></h2>
+<p class="muted">Для FPS лучше больше, для времени и частоты долгих кадров лучше меньше. Цвет показывает направление, а не статистическую значимость.</p>
+<div class="scroll"><table>
+<thead><tr><th>Показатель</th><th>A</th><th>B</th><th>B минус A</th></tr></thead><tbody id="metrics"></tbody>
+</table></div>
+<div id="warn"></div>
+<h2>По отдельным записям</h2>
+<ul id="details"></ul>
+<button id="save" type="button">Сохранить отчёт JSON</button>
+</section>
+<details>
+<summary>Как читать результат</summary>
+<p>Предпочтительный столбец: <code>MsBetweenPresents</code>. Если его нет, используются <code>FrameTime</code> или <code>MsBetweenAppStart</code>. Смешивать столбцы нельзя. Это темп вызовов Present либо кадров приложения, не измерение частоты экрана.</p>
+<p>Средний FPS равен 1000, делённым на среднее время кадра в мс. «1% low» и «0,1% low» используют среднее время самых долгих 1% и 0,1% интервалов (количество округляется вверх). P95 и P99 берутся по ближайшему рангу. От 1000 интервалов доступны P99,9 и 0,1% low.</p>
+<p>Считается каждый интервал ≥50 и ≥100 мс, в том числе в серии задержек. Это не число отдельных зависаний. Длинные интервалы не обрезаются. При нескольких записях для каждой метрики выводится медиана отдельных прогонов. Качество изображения и причину задержек по CSV определить нельзя.</p>
+</details>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id);
+const names={frames:"Интервалы",seconds:"Секунды",fps:"Средний FPS",low1:"1% low, FPS",low01:"0,1% low, FPS",p50:"Медиана, мс",p95:"P95, мс",p99:"P99, мс",p999:"P99,9, мс",max:"Максимум, мс",ge50:"Кадры ≥50 мс",ge100:"Кадры ≥100 мс",rate50:"≥50 мс / мин",rate100:"≥100 мс / мин"};
+const validTypes=new Set(["","application","unknown","none","na","n/a","not set","notset","0","1"]);
+const numeric=/^[+]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:e[+-]?[0-9]+)?$/i;
+const fail=message=>{throw new Error(message)};
+const write=(parent,tag,text)=>{const el=document.createElement(tag);el.textContent=text;parent.appendChild(el);return el};
+const num=x=>x==null?"н/д":x.toLocaleString("ru-RU",{maximumFractionDigits:2});
+const median=s=>{const a=s.slice().sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:a[i-1]/2+a[i]/2};
+function* rows(text,delimiter){
+  let row=[],value="",mode=0;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(mode===1){
+      if(c!=='"')value+=c;
+      else if(text[i+1]==='"'){value+='"';i++}
+      else mode=2;
+    }else if(c===delimiter||c==="\n"||c==="\r"){
+      row.push(value);value="";mode=0;
+      if(c!==delimiter){yield row;row=[];if(c==="\r"&&text[i+1]==="\n")i++}
+    }else if(mode===2)fail("Некорректное поле CSV после кавычек.");
+    else if(c==='"'&&!value)mode=1;
+    else value+=c;
+  }
+  if(mode===1)fail("Незакрытые кавычки в CSV.");
+  if(row.length||value||mode===2){row.push(value);yield row}
+}
+function parse(text){
+  text=text.replace(/^\uFEFF/,"");
+  const header=text.split(/\r?\n/,1)[0],sep=[",",";","\t"].sort((a,b)=>header.split(b).length-header.split(a).length)[0];
+  const lines=rows(text,sep),keys=(lines.next().value||[]).map(s=>s.trim().toLowerCase());
+  if(new Set(keys).size!==keys.length)fail("В заголовке повторены названия полей.");
+  const metric=["MsBetweenPresents","FrameTime","MsBetweenAppStart"].find(k=>keys.includes(k.toLowerCase()));
+  if(!metric)fail("Нужен покадровый CSV с MsBetweenPresents, FrameTime или MsBetweenAppStart.");
+  const cols=new Map(keys.map((k,i)=>[k,i])),missing=["application","processid","swapchainaddress"].filter(k=>!cols.has(k));
+  const groups=new Map();
+  for(const row of lines){
+    if(row.length===1&&!row[0].trim())continue;
+    if(row.length!==keys.length)fail("Число столбцов не совпадает с заголовком.");
+    const get=k=>(row[cols.get(k)]||"").trim().toLowerCase();
+    if(cols.has("application")&&get("application").split(/[\\/]/).pop()!=="vodka.exe")continue;
+    const pid=get("processid"),chain=get("swapchainaddress"),key=JSON.stringify([pid,chain]);
+    if(!groups.has(key))groups.set(key,{pid,chain,ms:[],invalid:0,other:0});
+    const g=groups.get(key),raw=get(metric.toLowerCase()),v=numeric.test(raw)?Number(raw.replace(",",".")):0;
+    if(!validTypes.has(get("frametype")))g.other++;
+    if(v>0&&Number.isFinite(v)&&Number.isFinite(1000/v))g.ms.push(v);else g.invalid++;
+  }
+  if(!groups.size)fail("Нет интервалов vodka.exe. Выберите игровой процесс и покадровый CSV.");
+  return {metric,missing,streams:[...groups.values()].sort((a,b)=>b.ms.length-a.ms.length)};
+}
+function stats(times){
+  const a=times.slice().sort((a,b)=>a-b),n=a.length;
+  if(n<100)fail("Меньше 100 пригодных интервалов. Запишите более длинный фрагмент.");
+  function sum(count){
+    let value=0,carry=0;
+    for(let i=n-count;i<n;i++){const term=a[i]-carry,next=value+term;carry=(next-value)-term;value=next}
+    return value;
+  }
+  const total=sum(n);
+  if(!Number.isFinite(total)||!Number.isFinite(60000*n/total))fail("Недопустимый диапазон интервалов.");
+  const pct=k=>a[Math.ceil(n*k/1000)-1],low=d=>{const count=Math.ceil(n/d);return n<d?null:1000*count/sum(count)};
+  const ge50=a.filter(v=>v>=50).length,ge100=a.filter(v=>v>=100).length;
+  return {frames:n,seconds:total/1000,fps:1000*n/total,low1:low(100),low01:low(1000),p50:median(a),p95:pct(950),p99:pct(990),p999:n<1000?null:pct(999),max:a[n-1],ge50,ge100,rate50:60000*ge50/total,rate100:60000*ge100/total};
+}
+function analyze(source,index){
+  const {metric,missing,streams}=source,g=streams[index];
+  if(!g)fail("Выберите игровую цепочку вывода.");
+  if(g.other)fail("Обнаружены повторные, сгенерированные или нераспознанные типы кадров. Отключите генерацию кадров и повторите запись.");
+  return {metric,missing,pid:g.pid,chain:g.chain,invalid:g.invalid,metrics:stats(g.ms)};
+}
+function summarize(runs){
+  if(!runs.length||runs.length%2)fail("Нужны пары записей.");
+  if(new Set(runs.map(r=>r.metric)).size!==1)fail("Разные показатели времени. Используйте один формат PresentMon во всех записях.");
+  const warnings=[],seconds=runs.map(r=>r.metrics.seconds),summary={};
+  if(runs.length<6)warnings.push("Меньше трёх пар: сравнение предварительное.");
+  if(Math.min(...seconds)<60)warnings.push("Есть запись короче минуты.");
+  if(Math.max(...seconds)>Math.min(...seconds)*1.05)warnings.push("Длительность различается более чем на 5%. Сравните равные участки.");
+  if(runs.some(r=>r.invalid))warnings.push("Пропущены пустые, нулевые или некорректные интервалы; проверьте исходные записи.");
+  if(runs.some(r=>r.missing.length))warnings.push("Не все идентификаторы потока доступны. Убедитесь, что записана только игра.");
+  if(runs.some(r=>r.metrics.frames<1000))warnings.push("Для 0,1% low и P99,9 во всех записях нужно от 1000 интервалов.");
+  for(const key of Object.keys(names)){
+    const [a,b]=[0,1].map(side=>{const values=runs.filter((_,i)=>i%2===side).map(v=>v.metrics[key]);return values.includes(null)?null:median(values)});
+    summary[key]={a,b,delta:a==null||b==null?null:b-a};
+  }
+  return {metric:runs[0].metric,warnings,median_of_runs:summary,runs};
+}
+</script>
+<script>
+"use strict";
+let generation=0,report=null;
+function status(text,error=false){
+  byId("status").className=error?"error":"";byId("status").textContent=text;
+  byId("results").hidden=true;report=null;
+}
+function render(result){
+  status("");
+  report=result;
+  byId("caption").textContent=result.metric+" · "+(result.runs.length===2?"одна пара":"медианы прогонов");
+  const body=byId("metrics");body.replaceChildren();
+  for(const [key,{a,b,delta}] of Object.entries(result.median_of_runs)){
+    const row=write(body,"tr","");
+    if(["fps","low1","p99","rate50"].includes(key))row.className="focus";
+    [names[key],num(a),num(b)].forEach(s=>write(row,"td",s));
+    const cell=write(row,"td",(delta>=0.005?"+":"")+num(delta));
+    if(Math.abs(delta)>=0.005&&!["frames","seconds","ge50","ge100"].includes(key))
+      cell.className=((delta>0)===["fps","low1","low01"].includes(key))?"good":"bad";
+  }
+  const warn=byId("warn");warn.replaceChildren();
+  for(const msg of result.warnings)write(warn,"p",msg).className="warning";
+  const list=byId("details");list.replaceChildren();
+  result.runs.forEach((r,i)=>{
+    const m=r.metrics,tag="AB"[i%2]+(1+Math.floor(i/2)),file=byId("ab"[i%2]).files[Math.floor(i/2)];
+    write(list,"li",tag+" · "+file.name+": "+num(m.seconds)+" с, "+num(m.fps)+" FPS, 1% low "+num(m.low1)+", P99 "+num(m.p99)+" мс, ≥50 мс / мин: "+num(m.rate50)+". Пропущено: "+r.invalid+".");
+  });
+  byId("results").hidden=false;
+}
+async function loadFiles(){
+  const stamp=++generation;
+  for(const k of ["a","b"])byId(k+"Choices").replaceChildren();
+  const a=[...byId("a").files],b=[...byId("b").files];
+  if(!a.length||!b.length){status("Выберите по одному или нескольку файлов A и B.");return}
+  if(a.length!==b.length){status("С двух сторон должно быть одинаковое число записей.",true);return}
+  if([...a,...b].reduce((s,f)=>s+f.size,0)>128*1024*1024){status("Общий размер CSV превышает 128 МиБ. Выберите более короткие записи.",true);return}
+  status("Читаю записи…");
+  const parsed=[];
+  function refresh(){
+    if(generation!==stamp)return;
+    try{
+      const runs=parsed.map(({source,pick,file})=>{
+        try{return analyze(source,pick?Number(pick.value):0)}
+        catch(err){fail(file.name+": "+err.message)}
+      });
+      render(summarize(runs));
+    }catch(err){status(err.message,true)}
+  }
+  for(const [i,file] of a.flatMap((f,i)=>[f,b[i]]).entries()){
+    const k="ab"[i%2],slot=byId(k+"Choices");
+    try{
+      if(file.size>64*1024*1024)fail("CSV больше 64 МиБ: запишите только vodka.exe.");
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(generation!==stamp)return;
+      const enc=bytes[0]===255&&bytes[1]===254?"utf-16le":bytes[0]===254&&bytes[1]===255?"utf-16be":"utf-8";
+      const source=parse(new TextDecoder(enc,{fatal:true}).decode(bytes));
+      let pick=null;
+      const desc=s=>"PID "+(s.pid||"?")+" · "+(s.chain||"?")+" · "+num(s.ms.length)+" инт.";
+      if(source.streams.length>1){
+        const label=write(slot,"label",file.name);pick=write(label,"select","");
+        write(pick,"option","Выберите цепочку вывода").value="-1";
+        source.streams.forEach((s,j)=>{write(pick,"option",desc(s)).value=j});
+      }else write(slot,"small",file.name+" · "+desc(source.streams[0]));
+      parsed.push({source,pick,file});
+    }catch(err){if(generation===stamp)status(file.name+": "+err.message,true);return}
+  }
+  for(const p of parsed)if(p.pick)p.pick.addEventListener("change",refresh);
+  refresh();
+}
+byId("a").addEventListener("change",loadFiles);byId("b").addEventListener("change",loadFiles);
+byId("save").addEventListener("click",()=>{
+  if(!report)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");link.href=url;link.download="VODKA-AB.json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+});
+</script>
+</body>
+</html>

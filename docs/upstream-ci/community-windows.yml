@@ -1,0 +1,78 @@
+name: Build community Windows package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install launcher build tool
+        run: npm install --global pnpm@11.21.0
+      - name: Test offline runtime selection and rollback
+        run: .\scripts\tests\get-runtimes.ps1
+      - name: Verify packaging with synthetic inputs
+        run: .\scripts\tests\build-release.ps1
+      - name: Prepare pinned DirectX Shader Compiler
+        run: |
+          $uri = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip'
+          $sha256 = '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4'
+          $zip = Join-Path $env:RUNNER_TEMP 'community-dxc.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'community-dxc'
+          Invoke-WebRequest -Uri $uri -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) {
+            throw 'DXC checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $dxc = Join-Path $dir 'bin\x64\dxc.exe'
+          if (-not (Test-Path -LiteralPath $dxc -PathType Leaf)) { throw 'DXC executable missing.' }
+          "DXC=$dxc" >> $env:GITHUB_ENV
+      - name: Test launcher frontend and backend
+        run: .\scripts\check.ps1 -Scope Launcher
+      - name: Stage unchanged upstream shaders without upstream executables
+        run: |
+          $uri = 'https://github.com/skuza-oss/vodka/releases/download/v0.7.3/vodka-win64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'vodka-v0.7.3.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $zip
+          python .\scripts\stage-upstream-shaders.py $zip (Join-Path $env:RUNNER_TEMP 'community-shaders')
+          if ($LASTEXITCODE -ne 0) { throw 'Verified shader staging failed.' }
+      - name: Build and verify Windows x64 portable package
+        run: .\scripts\build-release.ps1 -SkipInstaller -ShaderOutputDir (Join-Path $env:RUNNER_TEMP 'community-shaders')
+      - name: Smoke-test Windows runtime entry point
+        run: |
+          $expected = (Get-Content -Raw -LiteralPath .\launcher\package.json | ConvertFrom-Json).version
+          $actual = & .\dist\vodka-win64\vodka.exe --version
+          if ($LASTEXITCODE -ne 0 -or "$actual".Trim() -cne "vodka $expected") {
+            throw "Unexpected VODKA version: $actual (exit $LASTEXITCODE)."
+          }
+      - name: Test runtime and packaged shader compatibility
+        run: |
+          $env:VODKA_SHADER_REPLACE_DIR = Join-Path $env:GITHUB_WORKSPACE 'dist\vodka-win64\shader-replace'
+          .\scripts\check.ps1 -Scope Runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-community-windows-x64
+          path: |
+            dist/vodka-win64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

@@ -1,0 +1,97 @@
+"""Optional end-to-end UI test: Playwright Python + Chromium. No network or GPU required."""
+from pathlib import Path
+import math
+import argparse
+import json
+import random
+import tempfile
+from playwright.sync_api import sync_playwright
+from test_compare import capture
+import compare
+
+HERE = Path(__file__).resolve().parent
+
+
+def approx(a, b):
+    if isinstance(a, dict):
+        assert a.keys() == b.keys(), (a, b)
+        for k, v in a.items():
+            approx(v, b[k])
+    elif isinstance(a, list):
+        assert len(a) == len(b)
+        for i, v in enumerate(a):
+            approx(v, b[i])
+    elif isinstance(a, (int, float)):
+        assert math.isclose(a, b, abs_tol=1e-10, rel_tol=1e-12), (a, b)
+    else:
+        assert a == b, (a, b)
+
+
+def check(chromium, tmp):
+    def write(name, text, enc="utf-8-sig"):
+        file = Path(tmp) / (name + ".csv")
+        file.write_bytes(text.encode(enc))
+        return file
+
+    a = write("А", capture([20] * 3500 + ["NA", "12,1", 50, 100, 5100]))
+    b = write("Б", capture(["16,5"] * 4290, sep=";"), "utf-16")
+    c = write("mixed", capture([14] * 2000, extra=[["vodka.exe", 77, "0x9", "Application", 400]]))
+    d = write("bad", capture([12] * 999, "FrameTime"))
+    e = write("gen", capture([13] * 500, extra=[["vodka.exe", 42, "0x1", "Repeated", 20]]))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=chromium)
+        page = browser.new_page(viewport={"width": 950, "height": 1200}, accept_downloads=True)
+        page.set_default_timeout(5000)
+        errors, network = [], []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.on("request", lambda req: network.append(req.url) if req.url.startswith("http") else None)
+        page.goto((HERE / "Compare-Frames.html").as_uri())
+        page.set_input_files("#a", a)
+        page.set_input_files("#b", b)
+        try:
+            page.locator("#results").wait_for(state="visible")
+        except Exception as exc:
+            raise AssertionError((errors, page.locator("#status").text_content())) from exc
+        assert page.locator("#metrics tr").count() == len(compare.NAMES)
+        reference = compare.summarize([compare.analyze(a), compare.analyze(b)])
+        approx(reference, page.evaluate("report"))
+        with page.expect_download() as grab:
+            page.locator("#save").click()
+        approx(reference, json.loads(grab.value.path().read_bytes()))
+        print("OK: UTF-8 / UTF-16, mixed separator CSV and JSON download")
+        page.set_input_files("#b", c)
+        page.locator("#bChoices select").wait_for()
+        assert page.locator("#results").is_hidden()
+        page.locator("#bChoices select").select_option("0")
+        page.locator("#results").wait_for(state="visible")
+        approx(compare.summarize([compare.analyze(a), compare.analyze(c, 1)]), page.evaluate("report"))
+        print("OK: multiple PID and swapchain, no automatic merging")
+        page.set_input_files("#b", d)
+        page.locator("#status").filter(has_text="Разные показатели").wait_for()
+        assert page.locator("#results").is_hidden()
+        page.set_input_files("#b", e)
+        page.locator("#status").filter(has_text="сгенерированные").wait_for()
+        assert page.locator("#results").is_hidden()
+        print("OK: reject mismatched metrics and generated frames")
+        page.set_input_files("#a", [a, b, a])
+        page.set_input_files("#b", [b, a, b])
+        page.locator("#results").wait_for(state="visible")
+        approx(compare.summarize([compare.analyze(p) for p in (a, b, b, a, a, b)]), page.evaluate("report"))
+        print("OK: multi-run medians")
+        rng = random.Random(4200)
+        for n in (100, 101, 991, 999, 1000, 1001, 2000, 3017, 9191):
+            values = [rng.triangular(3, 150, 8) for _ in range(n)]
+            approx(compare.stats(values), page.evaluate("(values)=>stats(values)", values))
+        print("OK: nine seeded random distributions, parity with CLI")
+        assert not errors and not network, (errors, network)
+        page.set_viewport_size({"width": 380, "height": 740})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        print("OK: no network or errors, 380px view")
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chromium", help="Path to installed Chrome/Chromium")
+    with tempfile.TemporaryDirectory() as tmp:
+        check(parser.parse_args().chromium, tmp)

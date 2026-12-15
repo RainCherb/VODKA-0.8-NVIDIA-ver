@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 - NVIDIA ver. (first standalone release)
+
+- New Windows product name: VODKA 0.8 - NVIDIA ver. Based on the GPL-licensed VODKA project; the preceding Community RTX hot-path changes remain included.
+- The in-app release channel is RainCherb/vodka-rtx. Stable versions use increasing SemVer tags such as v0.8.0 and v0.8.1. The launcher checks for an update without silently installing it.
+- Application packages use the project-specific channel marker, version-matched executables and the published SHA-256 digest. The upstream project and mirrors cannot supply application updates for this edition.
+- Install the first NVIDIA ver. release separately. Do not copy it over Americas Launcher or rely on another VODKA edition to update into this channel. Pinned upstream shader setup resources are separate from application updates.
+- No additional render-quality or FPS changes are claimed for this edition. See the release notes for the exact validation scope.
+
 ## 0.8.0 - Community RTX performance build
 
 - On native Windows with NVIDIA, skip free-range scans in heaps that cannot beat the same deterministic best-fit result. Keep limits, placement, tie-breaking, retirement and fallback unchanged.

@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
+const config = JSON.parse(read('src-tauri/tauri.conf.json'))
+const edition = 'VODKA ' + config.version.split('.').slice(0, 2).join('.') + ' - NVIDIA ver.'
+
+test('Windows edition keeps the launcher, caption and core identity aligned', () => {
+  assert.equal(config.version, JSON.parse(read('package.json')).version)
+  assert.equal(config.productName, edition)
+  assert.equal(config.bundle.publisher, 'RainCherb')
+  assert.equal(config.app.windows.find(w => w.label === 'main').title, edition)
+  assert.ok(read('index.html').includes('<title>' + edition + '</title>'))
+  assert.match(read('src/shell.ts'), /esc\(document\.title\)/)
+  assert.ok(read('src/shell.ts').includes("tx('Original: skuza')"))
+  assert.ok(read('src-tauri/src/platform/windows/desktop.rs').includes(edition))
+  assert.ok(read('../apps/larp/src/main.rs').includes(edition))
+  assert.ok(read('../crates/larp-gpu/src/host.rs').includes('w!("' + edition + '")'))
+  // Changing the identifier silently creates a fresh settings directory.
+  assert.equal(config.identifier, 'app.skuza.vodka')
+})
+
+test('distinct release roles retain paired build stamps without relying on the updater', () => {
+  for (const [file, role] of [['src-tauri/src/main.rs', 'launcher'], ['../apps/larp/src/main.rs', 'runner']]) {
+    const source = read(file)
+    assert.ok(source.includes('VODKA-CHANNEL:RainCherb/vodka-rtx;VODKA-ROLE:' + role + ';'))
+    assert.match(source, /#\[used\]\s*static RELEASE_CHANNEL:/)
+    assert.match(source, /std::hint::black_box\(RELEASE_CHANNEL\)/)
+    assert.ok(source.includes('concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";")'))
+  }
+})

@@ -1,0 +1,11 @@
+# These sources are embedded or compared byte-for-byte with the shipped pack.
+# Keep the release fingerprint independent of Windows core.autocrlf.
+shaders/**/*.hlsl text eol=lf
+shaders/**/*.hlsli text eol=lf
+shaders/replace/*.views text eol=lf
+shaders/replace/*.interface text eol=lf
+shaders/replace/*.cbvs text eol=lf
+shaders/replace/*.srvs text eol=lf
+shaders/replace/*.tsrvs text eol=lf
+shaders/replace/*.tuavs text eol=lf
+linux/*.sh text eol=lf
