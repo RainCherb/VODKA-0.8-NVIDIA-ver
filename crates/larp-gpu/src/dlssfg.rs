@@ -1356,8 +1356,9 @@ impl Presenting {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let (sync_interval, flags) = crate::host::present_params();
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(sync_interval, flags) });
-        PRESENTED.fetch_add(1, Relaxed);
+        if crate::host::presented(unsafe { self.swap_chain.Present(sync_interval, flags) }) {
+            PRESENTED.fetch_add(1, Relaxed);
+        }
     }
 
     /// The title's next frame is here: of what still waits, the generated
@@ -1837,6 +1838,27 @@ static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 // per byte. F10 can read a single snapshot without another SDK call or lock.
 static SL_PRESENTS: AtomicU64 = AtomicU64::new(0);
 
+// A GetState result belongs to the preceding DXGI call, not the next one.
+// Consume success once, so a failed/skipped call cannot reuse an old sample.
+static SL_SUBMITTED: AtomicBool = AtomicBool::new(false);
+
+fn streamline_gap() {
+    SL_SUBMITTED.store(false, Relaxed);
+    SL_PRESENTS.store(0, Relaxed);
+    crate::overlay::perf::presented(None);
+}
+
+pub(crate) fn present_submitted(ok: bool) {
+    if SL_EACH.load(Relaxed) == 0 {
+        // Plain DXGI or the layer's FSR presenter.
+        crate::overlay::perf::presented(ok.then_some(1));
+    } else if ok {
+        SL_SUBMITTED.store(true, Relaxed);
+    } else {
+        streamline_gap();
+    }
+}
+
 // Streamline reports the preceding present. Clear the old history on a
 // reset and discard the reset present itself when its count arrives.
 fn continuous_interval(skip_previous: &AtomicBool, reset: bool) -> bool {
@@ -1874,7 +1896,7 @@ fn dlss_status(asked: u32, most: u32, recent: Option<u64>) -> String {
 /// Streamline's frame generation off, its resources kept.
 fn streamline_off() {
     crate::streamline::dlssg(false, 1);
-    SL_PRESENTS.store(0, Relaxed);
+    streamline_gap();
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
@@ -1953,7 +1975,7 @@ fn streamline_frame(
             streamline_off();
             return false;
         }
-        SL_PRESENTS.store(0, Relaxed);
+        streamline_gap();
         SL_EACH.store(count, Relaxed);
         GENERATED_EACH.store(count, Relaxed);
         RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
@@ -1978,7 +2000,7 @@ fn streamline_frame(
     static SL_WAS_ON: AtomicBool = AtomicBool::new(false);
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, reason: &'static str| {
         counter.fetch_add(1, Relaxed);
-        SL_PRESENTS.store(0, Relaxed);
+        streamline_gap();
         *earlier = None;
         if SL_WAS_ON.swap(false, Relaxed) {
             tracing::info!(reason, "DLSS frame generation: paused for frame");
@@ -2182,20 +2204,16 @@ fn streamline_frame(
         return off(&mut earlier, &FAILED[Generator::Dlss.index()], "tag_failed");
     }
     *held(&SL_WARPED) = warped_for_present;
-    static REARM_GRACE: AtomicU32 = AtomicU32::new(0);
-    const POST_REARM_GRACE: u32 = 5;
     static SKIP_PREVIOUS: AtomicBool = AtomicBool::new(false);
-    let continuous = continuous_interval(&SKIP_PREVIOUS, reset);
-    let rearm = |requested, grace| {
-        SL_PRESENTS.store(0, Relaxed);
+    let submitted = SL_SUBMITTED.swap(false, Relaxed);
+    let continuous = continuous_interval(&SKIP_PREVIOUS, reset) && submitted;
+    let rearm = |requested| {
+        streamline_gap();
         SKIP_PREVIOUS.store(true, Relaxed);
-        let result = crate::streamline::dlssg_rearm(requested);
-        // Only allow estimated presentations after a successful off call.
-        REARM_GRACE.store(if result.is_some() { grace } else { 0 }, Relaxed);
-        result
+        crate::streamline::dlssg_rearm(requested)
     };
     let active_count = if focus_regained {
-        let Some(rearmed) = rearm(count, POST_REARM_GRACE) else {
+        let Some(rearmed) = rearm(count) else {
             // Focus recovery already cleared the previous view and tried Off.
             // Do not send a second slDLSSGSetOptions on this frame (#227).
             FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);
@@ -2225,31 +2243,24 @@ fn streamline_frame(
     let continuous = continuous && focused && !changed && active_count == count;
     *earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
-    GENERATED[Generator::Dlss.index()].fetch_add(u64::from(active_count), Relaxed);
     // How DLSS-G stands (as of the last present), each frame: a change of
     // status is said at once, the rest every ten seconds or so. As Darner
     // does: on, asked for 2 or more, yet showing one frame a present for
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
     // next frame), at most SL_STUCK_TRIES times until it shows more again.
     let state = crate::streamline::dlssg_state();
-    // This reading covers the preceding interval. Exclude transitions and
-    // record it before F9 applies its post-rearm grace estimate.
-    SL_PRESENTS.store(recent_presents(SL_PRESENTS.load(Relaxed), continuous, state), Relaxed);
+    // F9 and F10 share the same validated observation. No post-rearm
+    // multiplier: an SDK failure or transition breaks the sampling window.
+    let history = recent_presents(SL_PRESENTS.load(Relaxed), continuous, state);
+    SL_PRESENTS.store(history, Relaxed);
+    let actual = (history & 0xff) as u32;
+    crate::overlay::perf::presented((actual != 0).then_some(actual));
+    GENERATED[Generator::Dlss.index()].fetch_add(u64::from(actual.saturating_sub(1)), Relaxed);
+    if state.is_none() {
+        // The next successful query may cover more than this one present.
+        SKIP_PREVIOUS.store(true, Relaxed);
+    }
     let (status, presented) = if let Some((status, presented, most)) = state {
-        // The panel's shown rate (F9) counts only the frames Streamline actually
-        // generated. Allow a brief post-rearm grace window (5 presents) so
-        // Alt-Tab recovery does not flicker to 1x, but never fabricate generated
-        // frames when DLSS-G has genuinely stopped (#157).
-        let grace = REARM_GRACE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1))).unwrap_or(0);
-        let extra = if presented >= 2 {
-            REARM_GRACE.store(0, Relaxed);
-            presented - 1
-        } else if status == 0 && focused && grace > 0 {
-            active_count
-        } else {
-            0
-        };
-        crate::overlay::perf::presented_more(u64::from(extra));
         // What the menu offers and a count asked for is held to (monotonic: a
         // transient 1 on resume never downgrades an offered 4x).
         raise_most(&DLSS_MOST, most);
@@ -2300,7 +2311,7 @@ fn streamline_frame(
             let tries = TRIES.fetch_add(1, Relaxed) + 1;
             *held(&LAST_RETRY) = Some(Instant::now());
             // During stuck retries keep reporting only observed presentations.
-            let outcome = if rearm(active_count, 0).is_some() {
+            let outcome = if rearm(active_count).is_some() {
                 "DLSS-G re-enable scheduled"
             } else {
                 "DLSS-G re-arm failed"
@@ -2323,7 +2334,7 @@ fn streamline_frame(
             TRIES.store(0, Relaxed);
             *held(&LAST_RETRY) = Some(Instant::now());
             *earlier = None;
-            match rearm(active_count, POST_REARM_GRACE) {
+            match rearm(active_count) {
                 Some(rearmed) => tracing::info!(
                     generated_each = rearmed,
                     state_ok = state.is_some(),
@@ -2349,7 +2360,7 @@ pub(crate) fn before_resize() {
         // Off for the resize (DLSS-G presents on a thread of its own while
         // on); the next frame with inputs turns it on again.
         crate::streamline::resizing();
-        SL_PRESENTS.store(0, Relaxed);
+        streamline_gap();
         *held(&SL_EARLIER) = None;
     }
     if let Some(p) = held(&SL_SIDE).as_mut() {
@@ -2630,7 +2641,7 @@ mod tests {
         assert_eq!(dlss_status(3, 1, None), "DLSS: taken at the title's next present. 4x requested, cap 2x.");
         let mut seen = 0;
         assert!(dlss_status(1, 3, Some(seen)).contains("waiting for samples"));
-        // A reported 1 stays 1 even during F9's five-present grace period.
+        // A reported 1 stays 1 on both F9 and F10 after re-arm.
         for _ in 0..5 {
             seen = recent_presents(seen, true, Some((0, 1, 1)));
         }

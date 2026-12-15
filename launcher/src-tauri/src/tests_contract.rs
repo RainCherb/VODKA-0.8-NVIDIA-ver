@@ -66,6 +66,24 @@ pub(crate) fn isolated(setup: impl FnOnce(&mut Command, &Path), check: impl FnOn
 }
 
 #[test]
+fn renderer_worker_options_preserve_manual_choices_and_default_to_auto() {
+    let mut config: Config = serde_json::from_value(json!({"launch": {}})).unwrap();
+    assert_eq!(config.launch.subrender_workers, 0);
+    for workers in [0, 5, 6, 7, 8] {
+        config.launch.subrender_workers = workers;
+        config.validate().unwrap();
+        let saved = to_value(&config).unwrap();
+        assert_eq!(saved["launch"]["subrenderWorkers"], workers);
+        let loaded: Config = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.launch.subrender_workers, workers);
+    }
+    for workers in [1, 4, 9, 255] {
+        config.launch.subrender_workers = workers;
+        assert!(config.validate().is_err());
+    }
+}
+
+#[test]
 #[cfg(windows)]
 fn empty_config_has_the_windows_wire_defaults() {
     let defaults = json!({
@@ -81,14 +99,14 @@ fn empty_config_has_the_windows_wire_defaults() {
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
-            "subrenderWorkers": 8, "lazyPipelines": false, "prepareMode": "full",
+            "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
             "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
             "weatherFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
-            "useMfgUnlocker": true, "mfgUnlocker": ""
+            "useMfgUnlocker": false, "mfgUnlocker": ""
         }
     });
     assert_eq!(to_value(Config::default()).unwrap(), defaults);
@@ -214,7 +232,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
     assert_eq!(paths.larp_exe, root.join("vodka.exe"));
 
-    for (workers, clamped) in [(1, 5), (99, 8)] {
+    for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
             &file,
             json!({

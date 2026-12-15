@@ -370,7 +370,7 @@ test('N14 a delayed background scan cannot reinstate an obsolete setup failure',
 test('the NVIDIA channel and selected core do not depend on optional build metadata', () => {
   const s = fixture()
   assert.match(s.updateMenu(), /selected-core-path/)
-  assert.match(s.updateMenu(), /RainCherb\/vodka-rtx/)
+  assert.match(s.updateMenu(), /RainCherb\/VODKA-0\.8-NVIDIA-ver/)
   assert.doesNotMatch(s.updateMenu(), /Checks at startup/)
   s.boot.platform.updateMode = 'automatic'
   s.boot.launcherBuild = '12ab<test>'
@@ -380,6 +380,6 @@ test('the NVIDIA channel and selected core do not depend on optional build metad
   assert.match(menu, /Checks at startup\. Downloads only after confirmation\./)
   assert.match(menu, /data-link="releases"/)
   assert.match(menu, /id="selected-core-path"/)
-  assert.match(menu, /RainCherb\/vodka-rtx/)
+  assert.match(menu, /RainCherb\/VODKA-0\.8-NVIDIA-ver/)
   assert.doesNotMatch(menu, /12ab<test>/)
 })

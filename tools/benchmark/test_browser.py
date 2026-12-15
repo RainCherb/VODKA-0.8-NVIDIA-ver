@@ -6,7 +6,7 @@ import json
 import random
 import tempfile
 from playwright.sync_api import sync_playwright
-from test_compare import capture
+from test_compare import capture, displayed
 import compare
 
 HERE = Path(__file__).resolve().parent
@@ -77,7 +77,24 @@ def check(chromium, tmp):
         page.set_input_files("#b", [b, a, b])
         page.locator("#results").wait_for(state="visible")
         approx(compare.summarize([compare.analyze(p) for p in (a, b, b, a, a, b)]), page.evaluate("report"))
-        print("OK: multi-run medians")
+        print("OK: multi-run medians and paired deltas")
+        g = write("joined", displayed([(80, 80)] * 4 + [(10, 20), (10, "NA")] * 120))
+        h = write("separate", displayed(([(80, 80)] + [(10, 20), (10, "NA")] * 30) * 4))
+        page.set_input_files("#a", g)
+        page.set_input_files("#b", h)
+        page.locator("#results").wait_for(state="visible")
+        reference = compare.summarize([compare.analyze(g), compare.analyze(h)])
+        approx(reference, page.evaluate("report"))
+        assert page.evaluate("report.paired.episodes50.median") == 3
+        assert "Δ по парам" in page.locator("thead").inner_text()
+        assert "320" in page.locator("#details").inner_text()
+        assert "FrameType" in page.locator("#warn").inner_text()
+        print("OK: grouped hitches, displayed/NA split and missing FrameType warning")
+        for extra in ("oops", "NA", "0"):
+            raw = displayed([(10, 20)] * 150 + [(80, extra), ("NA", 20), (50, 20)])
+            tmpfile = write("discontinuity", raw)
+            approx(compare.analyze(tmpfile), page.evaluate("(txt)=>analyze(parse(txt), 0)", raw))
+        print("OK: bad row splits clusters; no fabricated display estimates")
         rng = random.Random(4200)
         for n in (100, 101, 991, 999, 1000, 1001, 2000, 3017, 9191):
             values = [rng.triangular(3, 150, 8) for _ in range(n)]

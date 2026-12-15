@@ -67,11 +67,26 @@ impl Mark {
 
 static SPILLS: Mutex<Vec<Weak<Shadow>>> = Mutex::new(Vec::new());
 
+thread_local! {
+    // Reuse storage, never strong references, across submission frames.
+    static CANDIDATES: std::cell::Cell<Vec<Arc<Shadow>>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+// Promotion must be atomic, not a sequence of partial shadow replacements.
+// A span that cannot fit a whole pass will never benefit from a retry.
+fn promotion_size(len: u64) -> Option<u64> {
+    len.checked_next_multiple_of(1 << 16).filter(|&bytes| bytes != 0 && bytes <= PER_FRAME)
+}
+
 /// Called after a shadow is stored, with neither shadow table locked.
 pub(crate) fn note(copy: &Arc<Shadow>) {
     // A recording thread may already have bound the copy after the table
     // was unlocked. Its frame stamp still identifies an eligible spill.
     if copy.place.eligible() {
+        if promotion_size(copy.span().1).is_none() {
+            copy.place.0.store(INELIGIBLE, Relaxed);
+            return;
+        }
         SPILLS.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(copy));
     }
 }
@@ -87,35 +102,50 @@ pub(crate) fn mover() {
         return;
     }
 
-    let candidates: Vec<_> = {
-        let mut spills = SPILLS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut candidates = Vec::new();
-        spills.retain(|weak| {
-            let Some(copy) = weak.upgrade() else { return false };
-            if copy.place.recent(frame) {
-                candidates.push(copy);
-                true
-            } else {
-                copy.place.eligible()
-            }
-        });
-        candidates
-    };
     #[cfg(feature = "diagnostics")]
-    let mut pass = pressure_log::window().and_then(|window| window.begin(candidates.len()));
-    if candidates.is_empty() {
+    let diagnostics = pressure_log::window();
+    #[cfg(feature = "diagnostics")]
+    let counting = diagnostics.is_some();
+    #[cfg(not(feature = "diagnostics"))]
+    let counting = false;
+    if SPILLS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        #[cfg(feature = "diagnostics")]
+        if let Some(window) = diagnostics {
+            let _ = window.begin(0);
+        }
         return;
     }
-
+    // Never call into the allocator with SPILLS locked. When the card is
+    // full, sweep dead weak references without upgrading all the live ones.
+    // Opt-in diagnostics still count each skipped recent candidate.
     let headroom = super::placement_room();
+    let mut candidates = CANDIDATES.take();
+    {
+        let mut spills = SPILLS.lock().unwrap_or_else(|e| e.into_inner());
+        if headroom == 0 && !counting {
+            spills.retain(|weak| weak.strong_count() != 0);
+        } else {
+            spills.retain(|weak| {
+                let Some(copy) = weak.upgrade() else { return false };
+                if copy.place.recent(frame) {
+                    candidates.push(copy);
+                    true
+                } else {
+                    copy.place.eligible()
+                }
+            });
+        }
+    }
+    #[cfg(feature = "diagnostics")]
+    let mut pass = diagnostics.and_then(|window| window.begin(candidates.len()));
     let mut room = headroom.min(PER_FRAME);
     let mut moved = 0;
-    for copy in candidates {
+    for copy in candidates.drain(..) {
         if room == 0 {
             break;
         }
         let (start, len) = copy.span();
-        let bytes = len.next_multiple_of(1 << 16);
+        let Some(bytes) = promotion_size(len) else { continue };
         if bytes > room {
             #[cfg(feature = "diagnostics")]
             if let Some(p) = &mut pass {
@@ -140,6 +170,9 @@ pub(crate) fn mover() {
             moved += bytes;
         }
     }
+    // Dropping Drain also releases unvisited entries when the pass broke.
+    debug_assert!(candidates.is_empty());
+    CANDIDATES.set(candidates);
     #[cfg(feature = "diagnostics")]
     if let Some(p) = pass {
         p.finish(headroom, moved);
@@ -366,6 +399,16 @@ pub(super) mod pressure_log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promotion_rounds_to_pages_and_rejects_permanently_oversized_spans() {
+        assert_eq!(promotion_size(0), None);
+        assert_eq!(promotion_size(1), Some(1 << 16));
+        assert_eq!(promotion_size(PER_FRAME - 1), Some(PER_FRAME));
+        assert_eq!(promotion_size(PER_FRAME), Some(PER_FRAME));
+        assert_eq!(promotion_size(PER_FRAME + 1), None);
+        assert_eq!(promotion_size(u64::MAX), None);
+    }
 
     #[test]
     fn only_recent_read_only_bindings_are_candidates() {

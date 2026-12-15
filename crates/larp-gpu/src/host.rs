@@ -1273,12 +1273,21 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// neither standing at a wait for the other (the card could run both); and
 /// per queue how long it stood at a wait for the other ([`card_clock_held`]).
 ///
-/// Every send of lists to a queue is followed by a signal on a fence of the
+/// When measured, each send to a queue is followed by a signal on a fence of the
 /// clock's own for that queue ([`Host::card_sent`]). A thread of the clock
 /// per queue waits for the newest signal on it and notes the moment the
 /// card reached it with nothing newer sent; the next send to that queue
 /// ends that queue's idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// This observer owns separate fences, not the fences enforcing queue
+/// dependencies. Once started it stays alive to drain outstanding samples.
+static CARD_CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+
+#[inline]
+fn measuring_card() -> bool {
+    matches!(CARD_CLOCK.get(), Some(Some(_)))
+}
 
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
@@ -1288,6 +1297,9 @@ static WORKING: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::
 /// The thread that holds the submission lock starts (`on`) or stops
 /// working; whether it worked until now.
 fn working(on: bool) -> bool {
+    if !measuring_card() {
+        return false;
+    }
     let now = now_us() + 1;
     let since = WORKING[1].swap(if on { now } else { 0 }, Ordering::Relaxed);
     if since != 0 {
@@ -1306,7 +1318,9 @@ fn worked() -> u64 {
 /// The thread that holds the submission lock stood waiting for the card
 /// from `since` until now ([`CARD_CLOCK_US`]).
 fn stood(since: std::time::Instant) {
-    CARD_CLOCK_US[2].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    if measuring_card() {
+        CARD_CLOCK_US[2].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
 }
 
 /// What [`CARD_CLOCK_US`] is measured with.
@@ -1476,6 +1490,9 @@ fn presents_ahead() -> std::sync::MutexGuard<'static, Option<PresentsAhead>> {
 /// A present sent ahead as submission `flown`, with `air` earlier ones not
 /// finished, whose `Present` took `call`.
 fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let mut p = presents_ahead();
     let p = p.get_or_insert_with(PresentsAhead::default);
     let us = call.as_micros() as u64;
@@ -1487,6 +1504,9 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
 
 /// Submissions up to `last` have landed: the presents among them.
 fn presents_landed(last: u64) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let mut p = presents_ahead();
     let Some(p) = p.as_mut() else { return };
     while let Some(&(flown, since)) = p.flying.front() {
@@ -1501,6 +1521,9 @@ fn presents_landed(last: u64) {
 
 /// For the frame-rate line: [`PresentsAhead`].
 fn presents_ahead_line() {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let mut p = presents_ahead();
     let Some(p) = p.as_mut() else { return };
     if p.presents == 0 {
@@ -1526,8 +1549,19 @@ fn presents_ahead_line() {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent.
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
+    if !measuring_card() {
+        // The overlay hides missing samples. Zero accumulated idle time
+        // without an observer must not be reported as a fully busy GPU.
+        return f64::NAN;
+    }
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    // F9 can start the clock mid-interval. Drain the first partial
+    // sample, then publish only intervals measured from the beginning.
+    static PRIMED: AtomicBool = AtomicBool::new(false);
+    if !PRIMED.swap(true, Ordering::Relaxed) {
+        return f64::NAN;
+    }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -8187,11 +8221,21 @@ impl Host {
         }
     }
 
-    /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
+    /// The observer's four workers and two extra signal fences are only
+    /// needed for the expanded F9 panel or a profiling run. Never disable
+    /// the device's real submission, wait or retirement fences here.
     fn card_clock(&self) -> Option<&'static CardClock> {
-        static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+        if CARD_CLOCK.get().is_none()
+            && !cfg!(feature = "diagnostics")
+            && !larp_tracy::ON
+            && !crate::overlay::perf::needs_card_clock()
+            && !crate::cardzones::times()
+            && !tracing::enabled!(tracing::Level::DEBUG)
+        {
+            return None;
+        }
         static WATCH: std::sync::Once = std::sync::Once::new();
-        let clock = CLOCK
+        let clock = CARD_CLOCK
             .get_or_init(|| {
                 // SAFETY: plain fences on our device.
                 let fence = || unsafe { self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok();
@@ -15699,6 +15743,117 @@ fn hitch_copy_samples_straddle_the_second_counter_reset() {
     assert_eq!(copies.sample([5, 6]), [5, 6]);
 }
 
+/// Keep the caption and F9 responsive at one second, but do not use just
+/// the last of those seconds as the five-second log line. Accumulate raw
+/// counts once per tick, including non-integer seconds and isolated drops.
+#[derive(Default)]
+struct ReportWindow {
+    elapsed: std::time::Duration,
+    frames: u64,
+    draws: u64,
+    dropped: u64,
+    indirect: u64,
+    submission_us: [u64; 2],
+    upload: [u64; 2],
+    copyback: [u64; 2],
+}
+
+impl ReportWindow {
+    fn add(&mut self, second: Self) {
+        self.elapsed += second.elapsed;
+        self.frames += second.frames;
+        self.draws += second.draws;
+        self.dropped += second.dropped;
+        self.indirect += second.indirect;
+        for i in 0..2 {
+            self.submission_us[i] += second.submission_us[i];
+            self.upload[i] += second.upload[i];
+            self.copyback[i] += second.copyback[i];
+        }
+    }
+
+    fn rate(&self) -> (f64, f64) {
+        if self.elapsed.is_zero() || self.frames == 0 {
+            return (0.0, 0.0);
+        }
+        let seconds = self.elapsed.as_secs_f64();
+        (self.frames as f64 / seconds, seconds * 1000.0 / self.frames as f64)
+    }
+}
+
+/// Process the existing interval buffer in order, not the sorted percentiles.
+/// A run crossing a report boundary only starts once. Its full duration so
+/// far is included in the second report if it continues into that report.
+#[derive(Default, Debug, PartialEq)]
+struct LongFrames {
+    ge33: u64,
+    ge50: u64,
+    ge100: u64,
+    starts: u64,
+    longest_us: u64,
+}
+
+fn long_frames(times_us: &[u32], carry_us: &mut u64) -> LongFrames {
+    let mut report = LongFrames::default();
+    for &us in times_us {
+        report.ge33 += u64::from(us >= 33_333);
+        if us >= 50_000 {
+            report.ge50 += 1;
+            report.ge100 += u64::from(us >= 100_000);
+            report.starts += u64::from(*carry_us == 0);
+            *carry_us = carry_us.saturating_add(u64::from(us));
+            report.longest_us = report.longest_us.max(*carry_us);
+        } else {
+            *carry_us = 0;
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod report_window_tests {
+    use super::{LongFrames, ReportWindow, long_frames};
+    use std::time::Duration;
+
+    #[test]
+    fn sums_frames_and_time_not_rates_and_keeps_single_drops() {
+        let mut report = ReportWindow::default();
+        for (ms, frames) in [(1_250, 40), (1_500, 48), (1_250, 40), (1_000, 59)] {
+            report.add(ReportWindow {
+                elapsed: Duration::from_millis(ms),
+                frames,
+                draws: 2 * frames,
+                dropped: u64::from(frames == 48),
+                indirect: u64::from(frames == 59),
+                submission_us: [100, 120],
+                upload: [800, 900],
+                copyback: [17, 81],
+            });
+        }
+        let complete = std::mem::take(&mut report);
+        assert_eq!(report.rate(), (0.0, 0.0));
+        assert_eq!(complete.rate(), (187.0 / 5.0, 5_000.0 / 187.0));
+        assert_eq!((complete.draws, complete.dropped, complete.indirect), (374, 1, 1));
+        assert_eq!(complete.submission_us, [400, 480]);
+        assert_eq!(complete.upload, [3200, 3600]);
+        assert_eq!(complete.copyback, [68, 324]);
+    }
+
+    #[test]
+    fn long_frame_series_survive_window_boundaries_without_double_counting() {
+        let mut carry = 0;
+        assert_eq!(
+            long_frames(&[33_332, 33_333, 49_999, 50_000, 80_000], &mut carry),
+            LongFrames { ge33: 4, ge50: 2, ge100: 0, starts: 1, longest_us: 130_000 }
+        );
+        assert_eq!(
+            long_frames(&[100_000, 16_666, 90_000, 16_666], &mut carry),
+            LongFrames { ge33: 2, ge50: 2, ge100: 1, starts: 1, longest_us: 230_000 }
+        );
+        assert_eq!(carry, 0);
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -15707,7 +15862,8 @@ struct Meter {
     #[cfg(feature = "diagnostics")]
     copy_stats_frames: u64,
     drawn: u64,
-    logged: std::time::Instant,
+    report: ReportWindow,
+    long_run_us: u64,
     /// When the frame before was presented, and the times between
     /// presents since the last logged line, in microseconds
     /// ([`Meter::intervals_line`]).
@@ -15729,7 +15885,8 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
-            logged: now,
+            report: ReportWindow::default(),
+            long_run_us: 0,
             presented: None,
             intervals: Vec::new(),
             prep_copies: HitchCopies::default(),
@@ -15747,6 +15904,7 @@ impl Meter {
     /// one time to the next.
     fn intervals_line(&mut self) {
         let mut times = std::mem::take(&mut self.intervals);
+        let long = long_frames(&times, &mut self.long_run_us);
         if times.len() >= 2 {
             let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
             times.sort_unstable();
@@ -15768,6 +15926,16 @@ impl Meter {
                 at(&steps, 0.95),
                 at(&steps, 1.0),
                 times.iter().map(|&us| u64::from(us)).sum::<u64>(),
+            );
+        }
+        if long.ge33 != 0 {
+            tracing::info!(
+                ge33_333_ms = long.ge33,
+                ge50_ms = long.ge50,
+                ge100_ms = long.ge100,
+                new_episodes = long.starts,
+                longest_including_carry_us = long.longest_us,
+                "pacing: long present intervals and consecutive runs >=50 ms (including startup)"
             );
         }
         times.clear();
@@ -15844,7 +16012,7 @@ impl Meter {
         crate::list::thin_frame(now);
         crate::overlay::perf::frame();
         crate::cardzones::frame();
-        let elapsed = self.since.elapsed();
+        let elapsed = now.duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
         }
@@ -15852,25 +16020,30 @@ impl Meter {
         let frames = f64::from(self.frames);
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
-        let draws = (drawn - self.drawn) as f64 / frames;
-        (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
-        // Of a frame, ms preparing submissions and ms waiting for the GPU.
-        let [cpu, gpu] = [0, 1].map(|i| {
-            SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
-        });
+        let recorded = drawn.saturating_sub(self.drawn);
+        let draws = recorded as f64 / frames;
+        (self.since, self.frames, self.drawn) = (now, 0, drawn);
+        let submission_us = SUBMISSION_US.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
         let prep = PREPARING.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
         let back = COPY_BACK.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
         if thresh != 0 {
             self.prep_copies.drained(prep);
             self.back_copies.drained(back);
         }
-        let [copy_ms, copy_mb] = [0, 1].map(|i| prep[i] as f64 / [1e3, 1e6][i] / frames);
-        let [back_ms, back_mb] = [0, 1].map(|i| back[i] as f64 / [1e3, 1e6][i] / frames);
+        let copy_mb = prep[1] as f64 / 1e6 / frames;
         let dropped_count = crate::draw::take_dropped();
-        let dropped = dropped_count as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect_count = crate::list::take_indirect();
-        let indirect = indirect_count as f64 / frames;
+        self.report.add(ReportWindow {
+            elapsed,
+            frames: frames as u64,
+            draws: recorded,
+            dropped: dropped_count,
+            indirect: indirect_count,
+            submission_us,
+            upload: prep,
+            copyback: back,
+        });
         // A single lost draw can round to zero in the per-frame summary.
         // Reuse the same interval and counters without draining them twice.
         #[cfg(feature = "replay")]
@@ -16037,8 +16210,7 @@ impl Meter {
         // Over the same frames as the counts above.
         #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
-        if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
-            self.logged = std::time::Instant::now();
+        if self.report.elapsed >= std::time::Duration::from_secs(5) {
             self.intervals_line();
             crate::submitahead::line(frames);
             crate::reflex::line();
@@ -16141,10 +16313,24 @@ impl Meter {
                 du2 = crate::resource::DEPTH_UNORDERED[2].load(Ordering::Relaxed),
                 du3 = crate::resource::DEPTH_UNORDERED[3].load(Ordering::Relaxed),
             );
+            let window = std::mem::take(&mut self.report);
+            let (fps, ms) = window.rate();
+            let per = |n: u64| n as f64 / window.frames as f64;
+            let [cpu, wait] = window.submission_us.map(|us| per(us) / 1e3);
+            let [copy_ms, copy_mb] = [per(window.upload[0]) / 1e3, per(window.upload[1]) / 1e6];
+            let [back_ms, back_mb] = [per(window.copyback[0]) / 1e3, per(window.copyback[1]) / 1e6];
             tracing::info!(
-                "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
-                 on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
-                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
+                "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {wait:.1} ms \
+                 host wait for GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {:.0} draws/frame; dropped per frame: \
+                 {:.0} without a host pipeline ({making} being made), {:.0} indirect executions; \
+                 window: {} frames in {:.3} s, dropped={} indirect_dropped={}",
+                per(window.draws),
+                per(window.dropped),
+                per(window.indirect),
+                window.frames,
+                window.elapsed.as_secs_f64(),
+                window.dropped,
+                window.indirect,
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
@@ -16489,6 +16675,7 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
+            let submitted;
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
@@ -16497,16 +16684,21 @@ impl Host {
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();
-                presented(p.swap_chain.Present(sync_interval, flags));
+                submitted = presented(p.swap_chain.Present(sync_interval, flags));
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if xefg {
-                    crate::xefg::after_present();
+                    crate::overlay::perf::presented(crate::xefg::after_present(submitted));
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            if submitted {
+                p.meter.frame(p.hwnd);
+            } else {
+                p.meter.presented = None;
+                crate::overlay::perf::title_gap();
+            }
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -16837,10 +17029,15 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// The result of a swap chain's Present: one other than plain success is
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
-pub(crate) fn presented(result: windows::core::HRESULT) {
-    crate::overlay::perf::presented();
-    if result.0 == 0 {
-        return;
+pub(crate) fn presented(result: windows::core::HRESULT) -> bool {
+    // Successful submission, not proof of scanout. Positive status codes
+    // (notably DXGI_STATUS_OCCLUDED) are not ordinary submitted frames.
+    let ok = result.0 == 0;
+    if !crate::xefg::presents() {
+        crate::dlssfg::present_submitted(ok);
+    }
+    if ok {
+        return true;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -16852,6 +17049,7 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
             "swap chain: Present did not plainly succeed (said once per result)"
         );
     }
+    false
 }
 
 /// What a list notes as its last use of a texture for every use that

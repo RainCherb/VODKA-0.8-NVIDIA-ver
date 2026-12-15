@@ -245,9 +245,9 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'subrenderWorkers',
     label: 'Rendering threads',
-    description: 'CPU threads used for rendering. Choose 5 to 8.',
+    description: 'Auto uses the available CPU threads to choose a count. You can also set 5 to 8 manually.',
     control: 'select',
-    choices: pairChoices('5', '6', '7', '8'),
+    choices: [['0', 'Auto'], ...pairChoices('5', '6', '7', '8')],
   },
   {
     key: 'dlssPreset',

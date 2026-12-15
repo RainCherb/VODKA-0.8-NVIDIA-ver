@@ -30,6 +30,17 @@ const definitions = [
   ...raw.map(([, key]) => ({ key, advanced: true })),
 ]
 
+test('rendering threads offer Auto and retain every manual count as a number', () => {
+  const field = launchFields.find(f => f.key === 'subrenderWorkers')
+  assert.deepEqual(field.choices, [['0', 'Auto'], ['5', '5'], ['6', '6'], ['7', '7'], ['8', '8']])
+  const handler = statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'handleLaunchInput')
+  const saved = []
+  const ctx = { launchFields, HTMLInputElement: class {}, setLaunchOptionValue: (key, value) => saved.push([key, value]) }
+  runInNewContext(launcherScript(handler.getText()), ctx)
+  for (const [value] of field.choices) ctx.handleLaunchInput({ reportValidity: () => true, value }, field.key)
+  assert.deepEqual(saved, [0, 5, 6, 7, 8].map(n => [field.key, n]))
+})
+
 test('each editable launcher, title, path and binding setting has exactly one section', () => {
   const sections = settingsSections(definitions)
   assert.equal(sections.length, 10)

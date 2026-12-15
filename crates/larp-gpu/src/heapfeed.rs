@@ -775,7 +775,7 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     coalesced_blocks: Vec::new(),
     scratch: Vec::new(),
     block_buf: Vec::new(),
-    staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
+    staging: Staging::new("upload memory of the fed graphics heap", |_, _| {}),
     cards_own: Vec::new(),
     #[cfg(feature = "diagnostics")]
     regions: Vec::new(),
@@ -855,19 +855,30 @@ const DROPPED: usize = 2 * EVENTS + 2;
 const FAULTED: usize = 2 * EVENTS + 4;
 const HELD_US: usize = 2 * EVENTS + 5;
 
-fn count(at: usize, n: u64) {
-    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+/// Only the DEBUG summary below reads these counters. The two optional
+/// INFO reports (direct writes and copy spacing) use independent counters.
+#[inline]
+fn report_counts() -> bool {
+    tracing::enabled!(tracing::Level::DEBUG)
 }
 
-/// Upload buffers made for the feed since the start: arenas, buffers of
-/// their own; and their bytes.
-static MADE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+#[inline]
+fn count(at: usize, n: u64) {
+    if report_counts() {
+        COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    }
+}
 
-/// [`Staging`]'s note of an upload buffer made.
-fn uploads_made(arena: bool, bytes: u64) {
-    let i = usize::from(!arena);
-    MADE[i].fetch_add(1, Ordering::Relaxed);
-    MADE[2 + i].fetch_add(bytes, Ordering::Relaxed);
+#[inline]
+fn report_start() -> Option<std::time::Instant> {
+    report_counts().then(std::time::Instant::now)
+}
+
+#[inline]
+fn report_held(start: Option<std::time::Instant>) {
+    if let Some(start) = start {
+        COUNTS[HELD_US].fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
 }
 
 /// Copies `len` bytes of title memory at `src` into `dst` (upload memory
@@ -1283,7 +1294,7 @@ struct SubmitCoalescer {
 }
 
 static SUBMIT_COALESCE: Mutex<SubmitCoalescer> = Mutex::new(SubmitCoalescer {
-    staging: Staging::new("upload memory of the fed graphics heap (coalesced)", uploads_made),
+    staging: Staging::new("upload memory of the fed graphics heap (coalesced)", |_, _| {}),
     writes: Vec::new(),
     overlap_writes: Vec::new(),
     scratch_pool: Vec::new(),
@@ -1601,7 +1612,7 @@ fn shards() -> &'static [Mutex<Shard>] {
         (0..n)
             .map(|_| {
                 Mutex::new(Shard {
-                    staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
+                    staging: Staging::new("upload memory of the fed graphics heap", |_, _| {}),
                     queued: Vec::new(),
                     pending_small: Vec::new(),
                     scratch: Vec::new(),
@@ -1689,10 +1700,13 @@ fn written_sharded(address: usize, end: usize, start: usize, stop: usize, event:
     };
     let single = [(from, to)];
     let pieces: &[(usize, usize)] = split.as_deref().unwrap_or(&single);
-    let kept: usize = pieces.iter().map(|&(a, b)| b - a).sum();
-    if kept < to - from {
-        count(REFUSED, 1);
-        count(REFUSED + 1, (to - from - kept) as u64);
+    let stats = report_counts();
+    if stats {
+        let kept: usize = pieces.iter().map(|&(a, b)| b - a).sum();
+        if kept < to - from {
+            count(REFUSED, 1);
+            count(REFUSED + 1, (to - from - kept) as u64);
+        }
     }
     let (index, shard) = my_shard(shards);
     let writing = &SHARD_WRITING[index].0;
@@ -1725,8 +1739,10 @@ fn written_sharded(address: usize, end: usize, start: usize, stop: usize, event:
                         len: byte_len as u16,
                         shard: index as u8,
                     });
-                    s.counts[2 * event as usize] += 1;
-                    s.counts[2 * event as usize + 1] += byte_len as u64;
+                    if stats {
+                        s.counts[2 * event as usize] += 1;
+                        s.counts[2 * event as usize + 1] += byte_len as u64;
+                    }
                     i += 1;
                     continue;
                 }
@@ -1757,8 +1773,10 @@ fn written_sharded(address: usize, end: usize, start: usize, stop: usize, event:
                         pending[n] = Some(Pending { src: a, dst: data, len: byte_len, writer: &writing[generation] });
                         n += 1;
                         i += 1;
-                        s.counts[2 * event as usize] += 1;
-                        s.counts[2 * event as usize + 1] += byte_len as u64;
+                        if stats {
+                            s.counts[2 * event as usize] += 1;
+                            s.counts[2 * event as usize + 1] += byte_len as u64;
+                        }
                     }
                     Err(w) => {
                         want = Some(w);
@@ -2324,7 +2342,7 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut in_place: Vec<(usize, *mut u8, usize)> = Vec::new();
     loop {
         let mut feed = feed();
-        let held = std::time::Instant::now();
+        let held = report_start();
         let Some(heap) = &feed.heap else {
             feed.before_fill = feed.before_fill.wrapping_add(1);
             drop(feed);
@@ -2387,7 +2405,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             Some((direct::write_order(), direct::writing(in_place.len())))
         };
         drop(feed);
-        count(HELD_US, held.elapsed().as_micros() as u64);
+        report_held(held);
         // `LARP_HEAP_DIRECT`: the bytes taken in place, with no feed lock
         // held but serialized against each other in announcement order.
         if let Some((order, direct_epoch)) = direct {
@@ -3346,6 +3364,16 @@ pub(crate) fn report(frames: f64) {
 /// queue was sent, and the submissions put behind it: `crate::host`
 /// `copy_line`.)
 pub(crate) fn line(frames: f64) {
+    if report_counts() {
+        debug_line(frames);
+    }
+    if made() {
+        lie_line(frames);
+        direct::line(frames);
+    }
+}
+
+fn debug_line(frames: f64) {
     let mut c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
     for shard in shards() {
         let mut s = shard.lock().unwrap_or_else(|e| e.into_inner());
@@ -3404,8 +3432,6 @@ pub(crate) fn line(frames: f64) {
         n(c[HELD_US]),
         n(c[FAULTED]),
     );
-    lie_line(frames);
-    direct::line(frames);
 }
 
 /// How the copies of the sends since the last line lie in the card buffer
@@ -3509,12 +3535,12 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
     let mut made = None;
     let (mut guard, held) = loop {
         let mut guard = feed();
-        let held = std::time::Instant::now();
+        let held = report_start();
         let Err(want) = guard.flush_pending(&mut made) else {
             break (guard, held);
         };
         drop(guard);
-        count(HELD_US, held.elapsed().as_micros() as u64);
+        report_held(held);
         drop(made.take());
         match want.make() {
             Some(upload) => made = Some(upload),
@@ -3522,7 +3548,7 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
                 no_upload_memory();
                 // Leave the unflushed writes buffered for the next drain.
                 let guard = feed();
-                break (guard, std::time::Instant::now());
+                break (guard, report_start());
             }
         }
     };
@@ -3537,7 +3563,7 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
         (heap.start, heap.shadow.buffer.clone())
     });
     drop(guard);
-    count(HELD_US, held.elapsed().as_micros() as u64);
+    report_held(held);
     let Some((heap_start, buffer)) = heap_info else {
         drop(sc);
         drop(made);

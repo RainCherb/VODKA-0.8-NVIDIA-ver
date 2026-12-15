@@ -105,12 +105,24 @@ pub(crate) enum Releaser {
     Watcher = 4,
 }
 
+/// Only the DEBUG line at powers of two uses the title-side draw and
+/// dispatch counts. The host's own counters and frame timeline are separate.
+#[inline]
+pub(crate) fn present_counts() -> bool {
+    tracing::enabled!(tracing::Level::DEBUG)
+}
+
 /// Since the last frame-rate line: microseconds spent waiting to take
 /// [`RELEASING`], by [`Releaser`].
 static RELEASE_WAITED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// [`RELEASING`], taken for `by`, its wait counted.
 fn releasing(by: Releaser) -> std::sync::MutexGuard<'static, ()> {
+    // The timer is only consumed by host::late_line. The same lock is
+    // required even when its timing is not.
+    if !tracing::enabled!(target: "larp_gpu::host", tracing::Level::DEBUG) {
+        return lock(&RELEASING);
+    }
     let waiting = std::time::Instant::now();
     let one = lock(&RELEASING);
     RELEASE_WAITED[by as usize].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -168,12 +180,14 @@ fn watch_values() {
         });
         if met {
             static SEEN: AtomicU64 = AtomicU64::new(0);
-            let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
-            if seen <= 4 || seen.is_power_of_two() {
-                tracing::debug!(
-                    times = seen,
-                    "queues: a memory value a queue stood at was stored with no call behind it; the queues are looked at"
-                );
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+                if seen <= 4 || seen.is_power_of_two() {
+                    tracing::debug!(
+                        times = seen,
+                        "queues: a memory value a queue stood at was stored with no call behind it; the queues are looked at"
+                    );
+                }
             }
             release_held(false, Releaser::Watcher);
         }
@@ -300,7 +314,7 @@ fn submit_cut(this: This, lists: &[This]) {
     if first < lists.len() {
         let parts = crate::list::detach_parts(&lists[first..]);
         static SEEN: AtomicU64 = AtomicU64::new(0);
-        if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
+        if tracing::enabled!(tracing::Level::DEBUG) && SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
             tracing::debug!(
                 kind = queue(this).kind,
                 lists = lists.len(),
@@ -951,7 +965,7 @@ fn wait_now(this: This, fence: This, value: u64) {
         // Whether the title uses this at all (the first calls).
         {
             static CALLS: AtomicU64 = AtomicU64::new(0);
-            if CALLS.fetch_add(1, Ordering::Relaxed) < 8 {
+            if tracing::enabled!(tracing::Level::DEBUG) && CALLS.fetch_add(1, Ordering::Relaxed) < 8 {
                 tracing::debug!(kind = queue(this).kind, now, value, "queues: a queue is told to wait for a fence");
             }
         }
@@ -967,7 +981,7 @@ fn wait_now(this: This, fence: This, value: u64) {
         };
         if behind {
             static SEEN: AtomicU64 = AtomicU64::new(0);
-            if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
+            if tracing::enabled!(tracing::Level::DEBUG) && SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
                 tracing::debug!(
                     kind = queue(this).kind,
                     now,
@@ -1142,7 +1156,7 @@ extern "system" fn present(
     // still held a submission at a present" (once).
     release_held(true, Releaser::Present);
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-    if frame.is_power_of_two() {
+    if frame.is_power_of_two() && present_counts() {
         let (draws, dispatches) = crate::list::take_counts();
         let (drawn, dispatched) = {
             static DRAWN: AtomicU64 = AtomicU64::new(0);

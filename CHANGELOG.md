@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.1 - NVIDIA ver.
+
+- Restore release checks after the rename to RainCherb/VODKA-0.8-NVIDIA-ver. Verify repository ID, public name, owner and canonical asset URLs for each check, rollback list and installation. Keep the original internal channel and build-pair checks.
+- Moving from v0.8.0 requires one manual installation in a separate folder. Its old updater cannot follow the repository rename. Rolling back to v0.8.0 also restores that limitation.
+
+### Runtime and streaming
+
+- Add a conservative Windows NVIDIA streaming retry experiment: `LARP_PAGER_YIELD=1` yields once per repeated refusal streak before returning to the normal wait. Default behavior is retained pending in-game tests; no busy-spin loop.
+- Restore unused GPU upload budget on allocation failure and losing a publish race. Use one DXGI budget snapshot for outstanding upload reservations and texture-heap growth. Keep render quality and reserve floors unchanged.
+- Skip buffer moves that cannot fit the current pass before collecting candidates, and reuse scratch storage without pinning extra resources between passes.
+- Publish a retained Direct3D 12 pipeline before saving its cache. On the title thread, hand off extraction to a bounded writer if possible; keep the immediate fallback and existing compatibility checks and on-disk format. Warm-only results retain their original ordering.
+- Refresh pipeline worker priorities after they wake. Prevent a second NVIDIA DXCache scan directly after a scheduled scan, without deleting cache files.
+- Remove per-draw and periodic lock/scan overhead for disabled DEBUG statistics, lazily start detailed GPU timing, and reuse CPU descriptions of existing RT barriers without changing the barriers or order.
+- Use the engine's thread-count auto-detection for new launcher profiles, while preserving explicit thread choices.
+
+### Frame generation and measurements
+
+- Default new profiles to no third-party MFG Unlocker. Existing opt-in is preserved. Presets use supported native DLSS generation on RTX 40/50 and keep DLSS and Reflex available without generation on RTX 20/30.
+- Report actual successful Present counts across DLSS, FSR and XeSS, and show when no valid generator interval is available. Report measured rather than requested frame-cap wait time.
+- Average runtime FPS across the complete reporting window. Report groups of long frames and 33.333/50/100 ms threshold counts. In the offline benchmark tools, separate submits from displayed frames, compare matched A/B pairs and report contiguous hitch episode duration.
+- Keep the 182 pinned replacement shaders and graphic-quality defaults. New paths that would change resource lifetime or shader output were not enabled without a native RTX validation pass.
+
 ## 0.8.0 - NVIDIA ver. (first standalone release)
 
 - New Windows product name: VODKA 0.8 - NVIDIA ver. Based on the GPL-licensed VODKA project; the preceding Community RTX hot-path changes remain included.

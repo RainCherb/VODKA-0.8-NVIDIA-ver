@@ -28,7 +28,7 @@
 //! - a cache is dropped (the kept mip textures, `crate::mips` `Store::trim`;
 //!   free space of the layer's heaps);
 //! - what can be placed in the PC's memory instead is placed there
-//!   ([`may_place`], asked when a copy is made);
+//!   ([`reserve_place`], asked when a copy is made);
 //! - the title's own demand is left to the title, which bounds it by its
 //!   stream budget: that budget stepped down while the world ran had the
 //!   title retry refused loads tens of thousands of times a frame and shed
@@ -181,17 +181,26 @@ struct Look {
     figures: Option<Figures>,
     heaps: u64,
     placed: u64,
+    // More than one sample is possible in the same frame while loading.
+    generation: u64,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look {
+    frame: 0,
+    at: None,
+    figures: None,
+    heaps: 0,
+    placed: 0,
+    generation: 0,
+});
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
-/// look that gave them; the system is asked at the first call of a frame
+/// look that gave them, plus bytes reserved since; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look() -> (Option<Figures>, u64, u64) {
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut l);
-    (l.figures, l.heaps)
+    (l.figures, l.heaps, l.placed)
 }
 
 fn refresh_look(l: &mut Look) {
@@ -202,6 +211,7 @@ fn refresh_look(l: &mut Look) {
     l.figures = fresh_figures();
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
+    l.generation = l.generation.wrapping_add(1);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.has_budget() && f.used > f.target()) {
@@ -583,31 +593,70 @@ pub fn texture_drop_status() -> String {
     }
 }
 
-/// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// what those heaps grew by since the frame's look, stays at or under the
-/// target. With no figures, they may.
+/// Include both sources of new demand since the last DXGI sample. This
+/// is a soft guard: the allocator still has its required-texture fallback.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
+    let (Some(f), at_look, placed) = look() else { return true };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    f.used.saturating_add(placed).saturating_add(grown).saturating_add(bytes) <= f.target()
 }
 
-/// Whether a copy of title memory of `bytes` may be made in the card's
-/// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget ([`placement_cap`]). Copies are made as
-/// the world loads, before its textures and targets are on the card: the
-/// fifth is theirs.
-/// With no figures, it may. What was allowed since the frame's look is
-/// counted with the use: a load makes many copies between two looks.
-pub(crate) fn may_place(bytes: u64) -> bool {
-    let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    refresh_look(&mut look);
-    let Some(f) = look.figures else { return true };
-    if bytes > placement_room_since(f, look.placed, upscaler_on()) {
-        return false;
+/// A provisional copy charge. No lock is held during D3D12 calls. A
+/// rejected or superseded candidate refunds its own sample only: a
+/// refresh (including a 50 ms refresh in the same frame) resets charges.
+#[must_use]
+pub(crate) struct PlaceReservation<'a> {
+    ledger: &'a Mutex<Look>,
+    generation: u64,
+    bytes: u64,
+}
+
+impl PlaceReservation<'_> {
+    pub(crate) fn commit(mut self) {
+        self.bytes = 0;
     }
-    look.placed += bytes;
-    true
+}
+
+impl Drop for PlaceReservation<'_> {
+    fn drop(&mut self) {
+        if self.bytes != 0 {
+            let mut l = self.ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if l.generation == self.generation {
+                debug_assert!(l.placed >= self.bytes);
+                l.placed = l.placed.saturating_sub(self.bytes);
+            }
+        }
+    }
+}
+
+fn reserve_on(
+    ledger: &Mutex<Look>,
+    bytes: u64,
+    heaps: u64,
+    upscaler: bool,
+    refresh: impl FnOnce(&mut Look),
+) -> Option<PlaceReservation<'_>> {
+    let mut l = ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    refresh(&mut l);
+    let mut charge = PlaceReservation { ledger, generation: l.generation, bytes: 0 };
+    if let Some(f) = l.figures {
+        let added = l.placed.saturating_add(heaps.saturating_sub(l.heaps));
+        if bytes > placement_room_since(f, added, upscaler) {
+            return None;
+        }
+        l.placed += bytes;
+        charge.bytes = bytes;
+    }
+    Some(charge)
+}
+
+/// Only copies that survive creation and publication keep their charge.
+/// Without figures, as before, allow the copy without charging a limit.
+pub(crate) fn reserve_place(bytes: u64) -> Option<PlaceReservation<'static>> {
+    // Read allocator statistics before taking LOOK. Ignore heap shrinkage
+    // until DXGI confirms that the memory has really become available.
+    let heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    reserve_on(&LOOK, bytes, heaps, upscaler_on(), refresh_look)
 }
 
 fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
@@ -640,7 +689,7 @@ fn upscaler_on() -> bool {
 
 /// Start checking for stranded texture memory once sampled use passes the
 /// copy placement cap, or sooner if the card is within 256 MiB of its target.
-/// A copy can still spill earlier because [`may_place`] also counts the
+/// A copy can still spill earlier because [`reserve_place`] also counts the
 /// request and placements since the sample. Adapted from Arkenoz's VODKA #1008.
 pub(crate) fn compaction_threshold(f: Figures) -> u64 {
     compaction_threshold_for(f, upscaler_on())
@@ -651,9 +700,11 @@ pub(crate) fn compaction_threshold_for(f: Figures, upscaler: bool) -> u64 {
 }
 
 fn placement_room() -> u64 {
+    let heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look);
-    look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()))
+    let added = look.placed.saturating_add(heaps.saturating_sub(look.heaps));
+    look.figures.map_or(0, |f| placement_room_since(f, added, upscaler_on()))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -1103,5 +1154,79 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+    const MIB: u64 = 1 << 20;
+
+    fn sample() -> Mutex<Look> {
+        // With no RR or FG, 80% of 7680 MiB leaves 64 MiB free.
+        Mutex::new(Look {
+            frame: 7, at: None, heaps: 256 * MIB, placed: 0, generation: 1,
+            figures: Some(Figures { budget: 7680 * MIB, system: 7680 * MIB, used: 6080 * MIB }),
+        })
+    }
+
+    fn reserve(l: &Mutex<Look>, mib: u64) -> Option<PlaceReservation<'_>> {
+        reserve_on(l, mib * MIB, 256 * MIB, false, |_| {})
+    }
+
+    #[test]
+    fn failed_and_successful_copies_share_the_correct_remaining_room() {
+        let l = sample();
+        let pending = reserve(&l, 48).unwrap();
+        assert!(reserve(&l, 32).is_none());
+        reserve(&l, 16).unwrap().commit();
+        drop(pending);
+        reserve(&l, 32).unwrap().commit();
+        assert_eq!(l.lock().unwrap().placed, 48 * MIB);
+        assert!(reserve(&l, 17).is_none());
+        assert!(reserve(&l, 16).is_some());
+    }
+
+    #[test]
+    fn late_rollback_never_releases_another_samples_charge() {
+        let l = sample();
+        let old = reserve(&l, 48).unwrap();
+        reserve_on(&l, 64 * MIB, 256 * MIB, false, |s| {
+            s.generation += 1; // time refresh; frame did not change
+            s.placed = 0;
+        }).unwrap().commit();
+        drop(old);
+        assert_eq!(l.lock().unwrap().placed, 64 * MIB);
+        assert!(reserve(&l, 1).is_none());
+    }
+
+    #[test]
+    fn heap_growth_and_upscaler_headroom_remain_protected() {
+        let l = sample();
+        assert!(reserve_on(&l, 33 * MIB, 288 * MIB, false, |_| {}).is_none());
+        assert!(reserve_on(&l, 32 * MIB, 288 * MIB, false, |_| {}).is_some());
+        assert!(reserve_on(&l, MIB, 256 * MIB, true, |_| {}).is_none());
+        assert!(reserve_on(&l, 65 * MIB, 0, false, |_| {}).is_none());
+        l.lock().unwrap().figures = None;
+        reserve(&l, 90).unwrap().commit();
+        assert_eq!(l.lock().unwrap().placed, 0);
+    }
+
+    #[test]
+    fn simultaneous_copy_reservations_cannot_oversubscribe() {
+        let l = sample();
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..8).map(|_| s.spawn(|| {
+                if let Some(token) = reserve(&l, 16) {
+                    token.commit();
+                    true
+                } else {
+                    false
+                }
+            })).collect();
+            let count = jobs.into_iter().map(|j| j.join().unwrap()).filter(|ok| *ok).count();
+            assert_eq!(count, 4);
+        });
+        assert_eq!(l.lock().unwrap().placed, 64 * MIB);
     }
 }

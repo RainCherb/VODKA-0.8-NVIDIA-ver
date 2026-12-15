@@ -498,6 +498,10 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     fn make(&self, prebind_on_worker: bool) {
+        super::blobs::publish_first(|| self.make_and_publish(prebind_on_worker));
+    }
+
+    fn make_and_publish(&self, prebind_on_worker: bool) {
         if self.made.get().is_some() {
             return;
         }
@@ -3445,6 +3449,9 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         };
+                        // next() may have slept through a phase transition.
+                        // Recheck after the pop, outside the queue lock.
+                        sync_worker_priority(bulk_building(), &mut current_bulk);
                         worker_makes(&p, asked, |p| p.make(prebind_on_worker));
                     }
                 });

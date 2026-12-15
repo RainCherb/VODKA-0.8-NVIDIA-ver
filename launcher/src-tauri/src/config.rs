@@ -90,6 +90,7 @@ pub struct LaunchOptions {
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
+    /// Zero leaves the recording-thread count to the core; 5–8 are explicit.
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
@@ -130,7 +131,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             prepare_mode: "full".into(),
             perf_overlay: false,
@@ -150,7 +151,7 @@ impl Default for LaunchOptions {
             ds_lightbar: "dynamic".into(),
             ds_haptics: true,
             dstorage_cache_gb: None,
-            use_mfg_unlocker: true,
+            use_mfg_unlocker: false,
             mfg_unlocker: PathBuf::new(),
         }
     }
@@ -246,7 +247,7 @@ impl Config {
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
                 let clamped = config.launch.subrender_workers.clamp(5, 8);
-                if clamped != config.launch.subrender_workers {
+                if config.launch.subrender_workers != 0 && clamped != config.launch.subrender_workers {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
                 }
@@ -345,8 +346,8 @@ impl Config {
             "Choose a supported shader preparation mode"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            matches!(options.subrender_workers, 0 | 5..=8),
+            "Choose Auto or 5 to 8 rendering threads"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),

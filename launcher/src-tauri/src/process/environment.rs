@@ -404,11 +404,15 @@ pub(super) fn build(
         child.env("LARP_OWNED", owned.join(","));
     }
 
-    child
-        .env(
+    // Zero is a launcher sentinel, not a core value. The core interprets
+    // "0" as five workers, so Auto must leave this managed key unset.
+    if launch.subrender_workers != 0 {
+        child.env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
-        )
+        );
+    }
+    child
         .env(
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },

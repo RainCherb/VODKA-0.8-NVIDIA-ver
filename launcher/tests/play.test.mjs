@@ -26,6 +26,7 @@ function fixture(nvidia = true) {
   const writes = []
   const state = {
     advancedEngineFields, graphicsTabFields, postfxFields, upscalingTabFields, worldFields, elements, writes, hasNativeMfg,
+    hardware: nvidia ? { gpu: 'GeForce RTX 4070 Ti', vendorId: 0x10de } : undefined,
     ready: true, hardwarePending: false, values: { frame_rate: '40' }, pendingSettingWrites: {},
     config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache' } },
     shaderStats: new ShaderStats(), telemetry: { startedAt: 1000 }, Date: { now: () => 11000 },
@@ -60,7 +61,7 @@ test('presets use one batch, preserve resolution and cap, and describe actual GP
       assert.equal(batch.crowd_density, density)
       assert.equal(batch.traffic_density, density)
       assert.equal(batch.reflex, nvidia ? 'on' : undefined)
-      assert.equal(s.config.launch.useMfgUnlocker, nvidia ? true : undefined)
+      assert.equal(s.config.launch.useMfgUnlocker, undefined)
       assert.equal(s.config.launch.console, id === 'quality' ? 'series-x' : 'series-s')
       assert.equal(s.config.launch.resolution, '1920x1080')
       assert.equal(s.values.frame_rate, '40')
@@ -211,7 +212,7 @@ test('inline downloads require a known missing runtime and never offer DLSS on a
   s.values.frame_generator = 'dlss'
   assert.equal(s.runtimeNote('dlss'), '')
   s.values.frame_generation = '3x'
-  assert.match(s.runtimeNote('dlss'), /data-action="install-dlss-fg"/)
+  assert.match(s.runtimeNote('dlss'), /data-runtime="streamline"/)
   assert.match(s.runtimeNote('xess'), /data-runtime="xess"/)
   s.packages = ['streamline', 'mfg', 'dlss', 'xess'].map(id => ({ id, status: 'Verified' }))
   assert.equal(s.runtimeNote('dlss'), '')
@@ -227,7 +228,7 @@ test('Play and Settings install only missing components and preserve a custom gr
     s.tab = tab
     s.runtimesChecked = true
     s.packages = [{ id: 'dlss', status: 'Verified' }, { id: 'mfg', status: 'Installed' }, { id: 'streamline', status: 'Missing' }]
-    s.config.launch.useMfgUnlocker = false
+    s.config.launch.useMfgUnlocker = true
     Object.assign(s.values, {
       frame_generation: '3x', frame_generator: 'dlss', upscaler: 'fsr', upscaler_mode: 'performance', reflex: 'off',
     })
@@ -238,7 +239,7 @@ test('Play and Settings install only missing components and preserve a custom gr
       for (const pkg of s.packages) if (ids.includes(pkg.id)) pkg.status = 'Verified'
     }
     const note = s.runtimeNote('dlss')
-    assert.match(note, /Until they're installed, the game uses FSR/)
+    assert.doesNotMatch(note, /RTX 20\/30\/40 needs/)
     assert.equal(note.match(/data-action="install-dlss-fg"/g)?.length, 1)
     await s.runAction('install-dlss-fg', { dataset: {} })
     assert.deepEqual(installs, ['streamline', 'mfg'])
@@ -248,7 +249,7 @@ test('Play and Settings install only missing components and preserve a custom gr
     await s.runAction('apply-best-preset')
     assert.equal(s.config.launch.useMfgUnlocker, true)
     assert.equal(s.values.frame_generation, '2x')
-    assert.equal(s.writes.length, 2)
+    assert.equal(s.writes.length, 1)
   }
 })
 
@@ -303,4 +304,43 @@ test('issue #1263: GeForce RTX 50 does not prompt for, install or force the lega
   app.config.linux = { pins: { upscaler: 'fsr' } }
   app.definitions = new Map()
   assert.doesNotMatch(app.upscalingPresetLabel(true), /MFG-Unlocker/)
+})
+
+test('NVIDIA presets never opt in to an unlocker; 2x is native on 40/50 only', () => {
+  for (const [gpu, generation] of [
+    ['GeForce RTX 2060 SUPER', 'off'], ['GeForce RTX 3060 Ti', 'off'],
+    ['GeForce RTX 4060 Laptop GPU', '2x'], ['RTX 4090D', '2x'], ['GeForce RTX 5060', '2x'],
+    ['RTX 4000 Ada', 'off'], ['Unknown NVIDIA', 'off'],
+  ]) {
+    const s = fixture()
+    s.hardware = { gpu, vendorId: 0x10de }
+    s.config.launch.useMfgUnlocker = false
+    s.applyBestPreset()
+    s.applyGraphicsPreset('balanced')
+    assert.equal(s.values.frame_generation, generation, gpu)
+    assert.equal(s.values.upscaler, 'dlss')
+    assert.equal(s.values.reflex, 'on')
+    assert.equal(s.config.launch.useMfgUnlocker, false)
+    for (const label of [s.upscalingPresetLabel(true), s.graphicsPresets().find(s.matchesPreset).description]) {
+      assert.doesNotMatch(label, /Unlocker/)
+      assert.match(label, generation === 'off' ? /Frame generation: Off/ : /DLSS FG 2×/)
+    }
+    s.runtimesChecked = true
+    s.packages = [{ id: 'dlss', status: 'Verified' }, { id: 'streamline', status: 'Verified' }]
+    assert.deepEqual([...s.dlssFgStackState().missingIds], [])
+    assert.equal(s.runtimeNote('dlss'), '')
+  }
+})
+
+test('an explicit legacy opt-in is preserved and does not override pinned generation', () => {
+  const s = fixture()
+  s.hardware = { gpu: 'RTX 3060', vendorId: 0x10de }
+  s.config.launch.useMfgUnlocker = true
+  s.applyBestPreset()
+  assert.equal(s.values.frame_generation, '2x')
+  s.config.linux = { pins: { frame_generation: 'off' } }
+  s.definitions = new Map()
+  s.applyGraphicsPreset('quality')
+  assert.equal(s.settingValue('frame_generation'), 'off')
+  assert.equal(s.config.launch.useMfgUnlocker, true)
 })

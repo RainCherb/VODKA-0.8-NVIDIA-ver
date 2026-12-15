@@ -1,10 +1,11 @@
 # VODKA 0.8 - NVIDIA ver.
 
-**Independent Windows release channel maintained in [RainCherb/vodka-rtx](https://github.com/RainCherb/vodka-rtx).** It is derived from [skuza-oss/VODKA](https://github.com/skuza-oss/vodka) under GPL-3.0-or-later, and is not an official upstream release or an NVIDIA product.
+**Independent Windows release channel maintained in [RainCherb/VODKA-0.8-NVIDIA-ver](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver).** It is derived from [skuza-oss/VODKA](https://github.com/skuza-oss/vodka) under GPL-3.0-or-later, and is not an official upstream release or an NVIDIA product.
 
-- [Download the current NVIDIA ver. release](https://github.com/RainCherb/vodka-rtx/releases/latest).
+- [Download the current NVIDIA ver. release](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/latest).
 - [Installation and owner release guide (Russian)](docs/release-rtx-ru.md).
 - [Changes](CHANGELOG.md). In-app checks and installs only use stable releases in this repository. A newer release needs its own increasing tag, matching executables, ZIP and SHA-256 sidecar. Installation always requires confirmation.
+- **Upgrading from v0.8.0 is a one-time manual installation.** The previous launcher cannot follow the repository rename. Verify the archive and extract the full ZIP to a new folder. Run its launcher, select the adjacent core and confirm your game, data and cache paths. Keep the old folder as a fallback.
 - The first installation is manual. Use a new folder, not an existing Americas Launcher or upstream VODKA folder. The edition does not replace another installation.
 
 The compatibility background and contributor credits below come from the upstream project. Benchmark results from other builds are not measurements of this release.
@@ -13,7 +14,7 @@ The compatibility background and contributor credits below come from the upstrea
 
 ## Project & upstream credits
 
-- Issues for this edition: [RainCherb/vodka-rtx/issues](https://github.com/RainCherb/vodka-rtx/issues).
+- Issues for this edition: [RainCherb/VODKA-0.8-NVIDIA-ver/issues](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/issues).
 - Original VODKA by skuza and contributors: [source and upstream documentation](https://github.com/skuza-oss/vodka). The original project and its mirrors are not application update sources for NVIDIA ver.
 
 ## Requirements
@@ -44,7 +45,7 @@ Keep `vodka-launcher.exe` beside `vodka.exe`. Start on **Play**, choose your gam
 
 To watch the opening videos, turn off **Settings → Game & Paths → Skip Intro Movies** before starting the game.
 
-**Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from this channel, tagged v0.8.0 or later, then confirm **Install and restart**. This changes the VODKA launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release.
+**Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from this channel, tagged v0.8.0 or later, then confirm **Install and restart**. This changes the VODKA launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release, except from v0.8.0: it requires the manual upgrade above.
 
 ### First-person camera
 

@@ -64,6 +64,14 @@ impl BurstTimer {
         self.allowed = Some(now + Self::COOLDOWN);
     }
 
+    // Consume previous requests just before inspecting; a notification from
+    // inside the inspection must remain pending for the next eligible pass.
+    fn inspect(&mut self, pending: &AtomicBool, inspect: impl FnOnce(), now: impl FnOnce() -> Instant) {
+        pending.swap(false, Ordering::Relaxed);
+        inspect();
+        self.completed(now());
+    }
+
     // A proactive pass neither consumes a scheduled look nor restarts the
     // pressure sample interval. After the last look, park until notified.
     fn wait(&mut self, until: Option<Instant>, mut inspect: impl FnMut()) {
@@ -74,9 +82,7 @@ impl BurstTimer {
             }
             let delay = self.delay(now, PENDING.load(Ordering::Relaxed));
             if delay == Some(Duration::ZERO) {
-                PENDING.store(false, Ordering::Relaxed);
-                inspect();
-                self.completed(Instant::now());
+                self.inspect(&PENDING, &mut inspect, Instant::now);
                 continue;
             }
             match (delay, until.map(|end| end - now)) {
@@ -329,7 +335,11 @@ fn run(schedule: Schedule, mut adaptive: bool) {
         if early {
             tracing::info!(look, "driver shader cache: advancing check under sustained startup RAM pressure");
         }
-        inspect(Some(look), early);
+        if proactive {
+            bursts.inspect(&PENDING, || inspect(Some(look), early), Instant::now);
+        } else {
+            inspect(Some(look), early);
+        }
         adaptive &= schedule.keep_waiting(look, early);
         PRESSURE_CHECK.store(adaptive, Ordering::Relaxed);
     }
@@ -665,6 +675,21 @@ mod tests {
         timer.completed(next);
         assert_eq!(timer.delay(next, false), None);
         assert_eq!(timer.delay(next + Duration::from_secs(600), true), Some(BurstTimer::DEBOUNCE));
+    }
+
+    #[test]
+    fn scheduled_pass_restarts_cooldown_without_losing_inflight_notifications() {
+        let pending = AtomicBool::new(true);
+        let mut timer = BurstTimer::default();
+        let start = Instant::now();
+        assert_eq!(timer.delay(start, true), Some(BurstTimer::DEBOUNCE));
+        let finish = start + Duration::from_secs(2);
+        timer.inspect(&pending, || {
+            assert!(!pending.load(Ordering::Relaxed));
+            assert!(request_check(&pending, false));
+        }, || finish);
+        assert!(pending.load(Ordering::Relaxed));
+        assert_eq!(timer.delay(finish, true), Some(BurstTimer::COOLDOWN));
     }
 
     #[test]

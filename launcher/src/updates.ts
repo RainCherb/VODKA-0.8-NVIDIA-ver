@@ -10,7 +10,7 @@ import { esc } from './ui'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 
-const updateChannel = 'RainCherb/vodka-rtx'
+const updateChannel = 'RainCherb/VODKA-0.8-NVIDIA-ver'
 const laterKey = `vodka.updateLater:${updateChannel}`
 
 // IPC sends a tag only, never a URL from a release or a user-supplied path
@@ -308,6 +308,7 @@ async function showPreviousVersions(): Promise<void> {
       const selectedCore = state.config.paths.larpExe
       title.textContent = t('Install VODKA v{0}?', version)
       status.textContent = t('This replaces VODKA and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+        + (version === '0.8.0' ? '\n' + t('After rolling back to v0.8.0, you must install the next update manually from GitHub Releases.') : '')
         + '\n' + t('Updates') + ': ' + updateChannel + '\n' + t('VODKA core') + ': ' + (selectedCore || t('Beside the launcher'))
       picker.parentElement!.hidden = true
       next.textContent = t('Install and restart')

@@ -14,7 +14,7 @@ assert.equal(handlers.length, names.length)
 const constants = statements.filter(node => ts.isVariableStatement(node) && node.getSourceFile().fileName === 'updates.ts')
 const script = new Script(launcherScript([...constants, ...handlers].map(node => node.getText()).join('\n')), { filename: 'launcher:updater' })
 function release(latestVersion = '0.8.1', updateAvailable = true) {
-  const page = 'https://github.com/RainCherb/vodka-rtx/releases'
+  const page = 'https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases'
   return {
     source: 'GitHub', currentVersion: '0.8.0', latestVersion, updateAvailable,
     releaseUrl: page + '/tag/v' + latestVersion,
@@ -88,6 +88,17 @@ async function open(state, list = releases) {
   await ready
   return state.dialog
 }
+
+test('rolling back to the original release warns before replacing the launcher', async () => {
+  const s = fixture()
+  const dialog = await open(s, [release('0.8.0', false)])
+  dialog.picker.choose('0.8.0')
+  dialog.next.click()
+  assert.match(dialog.status.textContent, /v0\.8\.0.*manually from GitHub Releases/)
+  assert.match(dialog.status.textContent, /RainCherb\/VODKA-0\.8-NVIDIA-ver/)
+  dialog.cancel.click()
+  assert.deepEqual(s.requests.map(r => r.command), ['previous_releases'])
+})
 
 test('closing before a deferred reply leaves a fresh picker untouched', async () => {
   const s = fixture()
@@ -412,6 +423,8 @@ test('foreign metadata, incorrect asset pairs and non-stable tags never expose a
   const valid = release()
   for (const invalid of [
     { ...valid, source: 'Other' },
+    { ...valid, releaseUrl: 'https://github.com/RainCherb/vodka-rtx/releases/tag/v0.8.1' },
+    { ...valid, assetUrl: 'https://github.com/RainCherb/vodka-rtx/releases/download/v0.8.1/vodka-win64.zip' },
     { ...valid, releaseUrl: 'https://github.com/example/other/releases/tag/v0.8.1' },
     { ...valid, assetUrl: release('0.8.2').assetUrl },
     { ...valid, checksumsUrl: valid.checksumsUrl + '?alternate' },
@@ -429,7 +442,7 @@ test('foreign metadata, incorrect asset pairs and non-stable tags never expose a
     assert.equal(s.dialog, undefined)
     const dialog = await open(s, [valid, invalid])
     assert.equal(dialog.next.hidden, true)
-    assert.match(dialog.status.textContent, /RainCherb\/vodka-rtx/)
+    assert.match(dialog.status.textContent, /RainCherb\/VODKA-0\.8-NVIDIA-ver/)
     assert.deepEqual(s.requests.map(r => r.command), ['check_update', 'previous_releases'])
   }
 })

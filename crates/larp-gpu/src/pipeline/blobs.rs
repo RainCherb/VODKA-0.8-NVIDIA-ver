@@ -43,6 +43,8 @@
 //! - The list of the title's creations (`created`) is appended to by the
 //!   writer (at most every 20 s, from the sweep), and at the end.
 
+mod publication;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -647,7 +649,7 @@ struct Counts {
     written_bytes: AtomicU64,
     write_failed: AtomicU64,
     blob_failed: AtomicU64,
-    /// Entries in the writer's queue now, and the most at once.
+    /// Outstanding publication and writer reservations now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
     /// The most bytes queued at once ([`QUEUED_BYTES`]); blobs not kept
@@ -748,6 +750,69 @@ impl Attempt<'_> {
     }
 }
 
+/// A live, retained PSO. Never keep descriptor pointers across the driver
+/// call. ID3D12PipelineState is free-threaded; its clone keeps it alive.
+struct Save {
+    name: String,
+    pso: ID3D12PipelineState,
+    replace: bool,
+}
+
+thread_local! {
+    static AFTER_READY: publication::Slot<Save> = const { publication::Slot::new() };
+}
+
+static PUBLISHED_FIRST: AtomicU64 = AtomicU64::new(0);
+static EXTRACTING: AtomicUsize = AtomicUsize::new(0);
+static OFFLOADED: AtomicU64 = AtomicU64::new(0);
+static INLINE_FALLBACK: AtomicU64 = AtomicU64::new(0);
+const MAX_EXTRACTS: usize = 16;
+
+/// Pair with Pending::make, which releases the queue lock, publishes the
+/// retained PSO and wakes any waiters before returning. Warm-only results
+/// must remain visible to a racing draw, so are queued before release.
+pub(super) fn publish_first(make: impl FnOnce()) {
+    if !cfg!(windows) || !larp_shader::emit::host_nvidia() || crate::host::on_wine() {
+        make();
+        return;
+    }
+    let Some(mut save) = AFTER_READY.with(|slot| slot.capture(make)) else { return };
+    PUBLISHED_FIRST.fetch_add(1, Relaxed);
+
+    // Keep bulk throughput and byte backpressure on compile workers.
+    // The title thread never waits for a permit or a writer to drain.
+    if !WAITS_FOR_ROOM.get() {
+        if let Some(permit) = publication::Permit::take(&EXTRACTING, MAX_EXTRACTS) {
+            match send(Job::Extract(Extraction { item: save, _permit: permit })) {
+                Ok(()) => {
+                    OFFLOADED.fetch_add(1, Relaxed);
+                    return;
+                }
+                Err(Job::Extract(rejected)) => save = rejected.item,
+                Err(_) => unreachable!("send returns the original job"),
+            }
+        }
+        // No slot or no writer: the original, zero-patience title path.
+        INLINE_FALLBACK.fetch_add(1, Relaxed);
+    }
+    cache_inline(&save.name, &save.pso, save.replace);
+}
+
+struct Extraction {
+    item: Save,
+    _permit: publication::Permit<'static>,
+}
+
+/// The flush fence starts *before* publication. A fast exit cannot miss a
+/// save between waking a draw and queueing its bytes. In the inline case
+/// queue() reserves the byte job before this earlier reservation is freed.
+/// Panic and channel-disconnect paths also release their reservation.
+impl Drop for Save {
+    fn drop(&mut self) {
+        finish_submission();
+    }
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by a fresh attempt,
 /// its blob then queued for the writer. Returned once made; queuing waits
@@ -836,32 +901,60 @@ pub(super) fn pipeline(
     if DIR.get().is_none() {
         return Ok(pso);
     }
+    // Never defer an unasked warm-only result: its blob must already be
+    // in QUEUED before the host object is released for a later first draw.
+    if !WARMING.get().0 && AFTER_READY.with(|slot| slot.stage(|| {
+        let save = Save { name: name.to_owned(), pso: pso.clone(), replace };
+        count_submission();
+        save
+    })) {
+        return Ok(pso);
+    }
+    cache_inline(name, &pso, replace);
+    Ok(pso)
+}
+
+fn cache_inline(name: &str, pso: &ID3D12PipelineState, replace: bool) {
+    // Release the driver's blob before the worker can block on the byte
+    // gate. Only the single shared byte copy crosses this boundary.
+    if let Some(blob) = with_blob(pso, |bytes| Arc::from(bytes)) {
+        queue(name, blob, replace);
+    }
+}
+
+/// The callback runs synchronously. An extraction job on a writer consumes
+/// the borrowed bytes directly, never queuing itself behind a full byte gate.
+fn with_blob<T>(pso: &ID3D12PipelineState, use_blob: impl FnOnce(&[u8]) -> T) -> Option<T> {
     let asked = Instant::now();
     let getting = larp_tracy::zone!("pipeline blob: get from the host");
-    // SAFETY: a live pipeline; the blob is copied out before it is let go.
-    let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
-        // SAFETY: the blob's own bytes, alive until it is released.
-        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
-        Arc::<[u8]>::from(bytes)
-    });
+    // SAFETY: caller holds a live pipeline throughout extraction.
+    let blob = unsafe { pso.GetCachedBlob() };
     drop(getting);
     COUNTS.get_blob.add(asked.elapsed());
     match blob {
-        Ok(blob) if !blob.is_empty() => queue(name, blob, replace),
-        Ok(_) => {
-            COUNTS.blob_failed.fetch_add(1, Relaxed);
+        Ok(blob) => {
+            // SAFETY: the blob is alive until the synchronous callback returns.
+            let (ptr, len) = unsafe { (blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+            if ptr.is_null() || len == 0 || len > isize::MAX as usize {
+                COUNTS.blob_failed.fetch_add(1, Relaxed);
+                return None;
+            }
+            // SAFETY: GetBufferPointer exposes GetBufferSize readable bytes.
+            Some(use_blob(unsafe { std::slice::from_raw_parts(ptr, len) }))
         }
         Err(e) => {
             if COUNTS.blob_failed.fetch_add(1, Relaxed) == 0 {
                 tracing::warn!(error = %e, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run");
             }
+            None
         }
     }
-    Ok(pso)
 }
 
 /// What the writer is given.
 enum Job {
+    /// An already published PSO, sent by a title thread.
+    Extract(Extraction),
     /// An entry: written unless one is there already, or over it
     /// (`replace`: the one there was refused or damaged).
     Entry { name: String, blob: Arc<[u8]>, replace: bool },
@@ -974,12 +1067,23 @@ fn run_writer(
     mut entry: impl FnMut(String, Arc<[u8]>, bool),
     mut save: impl FnMut(),
 ) {
+    let mut current_bulk = None;
     for job in jobs {
+        super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
         if created.swap(false, AcqRel) {
             save();
         }
-        if let Job::Entry { name, blob, replace } = job {
-            entry(name, blob, replace);
+        match job {
+            Job::Entry { name, blob, replace } => entry(name, blob, replace),
+            Job::Extract(extract) => {
+                let item = &extract.item;
+                if let Some(dir) = entries() {
+                    let _ = with_blob(&item.pso, |bytes| {
+                        write(dir, disk_index(dir), &item.name, bytes, item.replace);
+                    });
+                }
+            }
+            Job::Created => {}
         }
     }
 }
@@ -1051,9 +1155,7 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     queued
         .get_or_insert_with(HashMap::new)
         .insert(name.to_owned(), Arc::clone(&blob));
-    COUNTS
-        .queue_peak
-        .fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
+    count_submission();
     // Keep insertion and submission in the same order for jobs sharing a key.
     let sent = send(Job::Entry {
         name: name.to_owned(),
@@ -1061,7 +1163,7 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
         replace,
     });
     drop(queued);
-    if !sent {
+    if sent.is_err() {
         forget(name, &blob);
     }
 }
@@ -1078,6 +1180,14 @@ fn forget(name: &str, blob: &Arc<[u8]>) {
     {
         queued.remove(name);
     }
+    finish_submission();
+}
+
+fn count_submission() {
+    COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
+}
+
+fn finish_submission() {
     if COUNTS.queue.fetch_sub(1, AcqRel) == 1 {
         let (lock, done) = &FLUSH;
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1086,7 +1196,7 @@ fn forget(name: &str, blob: &Arc<[u8]>) {
 }
 
 /// Sends `job` to a writer shard, starting the pool on first use.
-fn send(job: Job) -> bool {
+fn send(job: Job) -> Result<(), Job> {
     static WRITERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
     let writers = WRITERS.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -1099,13 +1209,10 @@ fn send(job: Job) -> bool {
                 // for its pipelines, so the queue they fill is written as
                 // fast; below the title's threads in play
                 // (`super::make::sync_worker_priority`).
-                let mut current_bulk = None;
-                super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                 run_writer(
                     jobs,
                     &CREATED_WANTED,
                     |name, blob, replace| {
-                        super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                         if let Some(dir) = entries() {
                             write(dir, disk_index(dir), &name, &blob, replace);
                         }
@@ -1125,13 +1232,14 @@ fn send(job: Job) -> bool {
         writers
     });
     if writers.is_empty() {
-        return false;
+        return Err(job);
     }
     let index = match &job {
+        Job::Extract(extract) => shard(&extract.item.name, writers.len()),
         Job::Entry { name, .. } => shard(name, writers.len()),
         Job::Created => 0,
     };
-    writers[index].send(job).is_ok()
+    writers[index].send(job).map_err(|error| error.0)
 }
 
 /// Writes to a unique temporary path beside the entry, then renames it when whole.
@@ -1222,7 +1330,7 @@ fn metadata_pending() -> bool {
 }
 
 /// Cumulative shader-translation and pipeline-blob cache counts since start
-/// (`pending_writes` is the live writer queue depth). Non-destructive.
+/// (`pending_writes` includes the publication-to-writer handoff). Non-destructive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CacheSummary {
     shader_hits: u64,
@@ -1267,6 +1375,11 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
         write_failed = summary.write_failed,
         no_blob_from_host = summary.no_blob_from_host,
         not_kept_no_room = summary.not_kept_no_room,
+        published_before_cache = PUBLISHED_FIRST.load(Relaxed),
+        title_cache_offloaded = OFFLOADED.load(Relaxed),
+        title_cache_fallback = INLINE_FALLBACK.load(Relaxed),
+        pending_extractions = EXTRACTING.load(Relaxed),
+        room_waits = COUNTS.room_wait.n(),
         "pipelines: {checkpoint} cache reuse"
     );
 }
@@ -1284,7 +1397,7 @@ fn request_save() {
     // The flag has the next writer to take a job save first
     // ([`run_writer`]); the job wakes one if all are idle.
     CREATED_WANTED.store(true, Release);
-    send(Job::Created);
+    let _ = send(Job::Created);
 }
 
 /// At the end (`end_title`): waits up to 2 s for the
@@ -1298,6 +1411,7 @@ pub(crate) fn end() {
         })
         .unwrap_or_else(|e| e.into_inner()),
     );
+    report_cache_reuse("end");
     say("the end");
 }
 

@@ -227,6 +227,7 @@ fn balanced_matches_play_manifest_inputs_without_play_side_effects() {
     cfg.paths.mods_dir = root.join("mods");
     fs::create_dir(&cfg.paths.mods_dir).unwrap();
     cfg.launch.dlss_int8 = "m-int8".into();
+    cfg.launch.use_mfg_unlocker = true;
     cfg.launch.resolution = "1920x1080".into();
     cfg.launch.ultrawide = true;
     cfg.launch.mip_bias = Some(-0.5);
@@ -258,6 +259,7 @@ fn balanced_respects_xess_and_tolerates_missing_play_only_files() {
     let mut cfg = shader_config(root);
     cfg.launch.prepare_mode = "balanced".into();
     cfg.launch.disable_native_mods = true;
+    cfg.launch.use_mfg_unlocker = true;
     cfg.launch.mfg_unlocker = root.join("missing.dll");
     fs::create_dir(root.join("streamline")).unwrap();
     fs::write(root.join("streamline/sl.interposer.dll"), b"marker").unwrap();
@@ -440,7 +442,7 @@ fn mfg_first_launch_menu_is_marked_seen() {
 }
 
 #[test]
-fn mfg_unlocker_auto_resolves_and_requires_streamline() {
+fn mfg_unlocker_requires_explicit_opt_in_and_streamline() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bin");
     let game = temp.path().join("game");
@@ -449,7 +451,12 @@ fn mfg_unlocker_auto_resolves_and_requires_streamline() {
     fs::write(&mfg, b"dll").unwrap();
 
     let mut launch = config::LaunchOptions::default();
-    assert!(launch.use_mfg_unlocker);
+    assert!(!launch.use_mfg_unlocker);
+    assert_eq!(
+        resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
+        None
+    );
+    launch.use_mfg_unlocker = true;
     assert_eq!(
         resolve_mfg_unlocker(&root, &game, &launch, false).unwrap(),
         None
@@ -699,6 +706,7 @@ fn unreadable_mfg_settings_are_left_alone() {
     fs::create_dir_all(&game).unwrap();
     fs::write(game.join(GAME_EXE), b"exe").unwrap();
     let config = Config {
+        launch: config::LaunchOptions { use_mfg_unlocker: true, ..Default::default() },
         paths: config::Paths {
             game_dir: game,
             larp_exe: root.join("vodka.exe"),

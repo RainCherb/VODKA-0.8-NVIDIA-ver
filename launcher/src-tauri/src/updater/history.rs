@@ -41,27 +41,65 @@ pub(super) fn response_text_body(response: reqwest::blocking::Response, limit: u
     Ok(text)
 }
 
-fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
-    let client = http_client(Duration::from_secs(20))?;
-    let endpoint = format!("{}{suffix}", source.api());
-    let request = client.get(&endpoint)
+#[derive(Deserialize)]
+struct GitHubOwner {
+    id: u64,
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubRepository {
+    id: u64,
+    owner: GitHubOwner,
+    full_name: String,
+    html_url: String,
+    private: bool,
+    fork: bool,
+}
+
+impl GitHubRepository {
+    fn verify(&self) -> Result<()> {
+        ensure!(
+            self.id == REPOSITORY_ID
+                && self.owner.id == OWNER_ID
+                && self.owner.login == "RainCherb"
+                && self.full_name == REPO
+                && self.html_url == format!("https://github.com/{REPO}")
+                && !self.private
+                && !self.fork,
+            "The GitHub repository does not match this update channel."
+        );
+        Ok(())
+    }
+}
+
+fn metadata<T: DeserializeOwned>(client: &Client, endpoint: &str, latest: bool, limit: u64) -> Result<T> {
+    let response = client.get(endpoint)
         .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    let name = source.name();
-    let response = request
+        .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
-        .with_context(|| format!("Checking {name} for releases"))?;
+        .context("Checking GitHub for releases")?;
     ensure!(response.url().as_str() == endpoint, "Unexpected release metadata URL");
-    if suffix == "/latest" && response.status() == reqwest::StatusCode::NOT_FOUND {
+    if latest && response.status() == reqwest::StatusCode::NOT_FOUND {
         bail!("No public stable release found for {REPO}.");
     }
     ensure!(
         response.status() == reqwest::StatusCode::OK,
-        "{name} returned HTTP {}",
+        "GitHub returned HTTP {}",
         response.status()
     );
-    serde_json::from_str(&response_text_body(response, 8 * 1024 * 1024)?)
-        .with_context(|| format!("Parsing {name} release metadata"))
+    serde_json::from_str(&response_text_body(response, limit)?)
+        .context("Parsing GitHub release metadata")
+}
+
+// Pin both requests to the immutable repository ID. Recheck ownership for
+// each operation (including a confirmed install), never following metadata
+// redirects or constructing URLs from fields supplied by the API or UI.
+fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
+    let client = http_client(Duration::from_secs(20))?;
+    metadata::<GitHubRepository>(&client, &source.repository_api(), false, 256 * 1024)?.verify()?;
+    let endpoint = format!("{}{suffix}", source.api());
+    metadata(&client, &endpoint, suffix == "/latest", 8 * 1024 * 1024)
 }
 
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
@@ -299,6 +337,76 @@ mod tests {
         }
     }
 
+    // Projected public GitHub responses from after the rename. Retain all
+    // asset entries, including the unrelated source ZIP, but no profile data.
+    const REPOSITORY: &str = include_str!("fixtures/repository.json");
+    const FIRST_RELEASE: &str = include_str!("fixtures/release-v0.8.0.json");
+
+    #[test]
+    fn renamed_repository_keeps_the_original_pair_available_for_rollback() {
+        let source = Source::GitHub;
+        assert_eq!(source.repository_api(), "https://api.github.com/repositories/1497128153");
+        serde_json::from_str::<GitHubRepository>(REPOSITORY).unwrap().verify().unwrap();
+        let release = serde_json::from_str(FIRST_RELEASE).unwrap();
+        let records = eligible(source, vec![release], "0.8.1");
+        assert_eq!(records.len(), 1);
+        let old = &records[0];
+        assert_eq!(old.latest_version, "0.8.0");
+        assert!(!old.update_available);
+        assert!(canonical_asset("0.8.0", ASSET_NAME, old.asset_url.as_deref().unwrap()));
+        assert!(canonical_asset("0.8.0", CHECKSUMS_NAME, old.checksums_url.as_deref().unwrap()));
+        assert_eq!(old.asset_size, Some(22_576_755));
+        let sidecar = format!("{}  {ASSET_NAME}\n", old.zip_sha256);
+        validate_checksum_sidecar(old, &sidecar).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Set VODKA_TEST_V080_ZIP to the original GitHub v0.8.0 portable ZIP next to its SHA256SUMS.txt"]
+    fn original_archive_matches_the_renamed_release_and_still_unpacks() -> Result<()> {
+        let path = PathBuf::from(std::env::var_os("VODKA_TEST_V080_ZIP").context("Missing ZIP path")?);
+        let release = serde_json::from_str(FIRST_RELEASE)?;
+        let old = info(Source::GitHub, release, Some("v0.8.0"))?;
+        let text = fs::read_to_string(path.with_file_name(CHECKSUMS_NAME))?;
+        validate_checksum_sidecar(&old, &text)?;
+        let mut zip = File::open(&path)?;
+        assert_eq!(Some(zip.metadata()?.len()), old.asset_size);
+        let mut hash = Sha256::new();
+        std::io::copy(&mut zip, &mut hash)?;
+        assert_eq!(format!("{:x}", hash.finalize()), old.zip_sha256);
+        assert_eq!(shader_inventory(File::open(&path)?)?.len(), 182);
+        assert!(install::unpack(File::open(path)?, Some("v0.8.0"))?.paired);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_transfers_name_reuse_old_urls_and_lookalikes() {
+        use serde_json::{Value, json};
+        for (field, wrong) in [
+            ("/id", json!(REPOSITORY_ID + 1)),
+            ("/owner/id", json!(OWNER_ID + 1)),
+            ("/owner/login", json!("RainCherb-alt")),
+            ("/full_name", json!("RainCherb/vodka-rtx")),
+            ("/full_name", json!("other/VODKA-0.8-NVIDIA-ver")),
+            ("/full_name", json!("RainCherb/VODKA-0.8-NVIDIA-ver-2")),
+            ("/html_url", json!(format!("https://github.com.invalid/{REPO}"))),
+            ("/private", json!(true)),
+            ("/fork", json!(true)),
+            ("/owner", Value::Null),
+        ] {
+            let mut repo: Value = serde_json::from_str(REPOSITORY).unwrap();
+            *repo.pointer_mut(field).unwrap() = wrong;
+            assert!(!serde_json::from_value::<GitHubRepository>(repo)
+                .is_ok_and(|r| r.verify().is_ok()), "{field}");
+        }
+        for field in ["/html_url", "/assets/0/browser_download_url", "/assets/2/browser_download_url"] {
+            let mut release: Value = serde_json::from_str(FIRST_RELEASE).unwrap();
+            let url = release.pointer_mut(field).unwrap();
+            *url = json!(url.as_str().unwrap().replace(REPO, "RainCherb/vodka-rtx"));
+            let release = serde_json::from_value(release).unwrap();
+            assert!(info(Source::GitHub, release, Some("v0.8.0")).is_err(), "{field}");
+        }
+    }
+
     #[test]
     fn only_canonical_stable_versions_from_the_first_fork_release() {
         for tag in ["0.8.0", "v0.8", "v00.8.0", "V0.8.0", "v0.8.0 ", "v0.8.0/../",
@@ -343,7 +451,7 @@ mod tests {
     #[test]
     fn repository_tag_urls_and_digest_fields_must_all_match() {
         let source = Source::GitHub;
-        assert_eq!(source.api(), "https://api.github.com/repos/RainCherb/vodka-rtx/releases");
+        assert_eq!(source.api(), "https://api.github.com/repositories/1497128153/releases");
         let tag = "v0.8.0";
         for mode in 0..10 {
             let mut r = fixture(source, tag);
@@ -401,7 +509,7 @@ mod tests {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
                 "tag_name":"v0.8.0", "draft":false, "prerelease":false,
-                "html_url":"https://github.com/RainCherb/vodka-rtx/releases/tag/v0.8.0"
+                "html_url":"https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/tag/v0.8.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;

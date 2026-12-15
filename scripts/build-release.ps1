@@ -20,7 +20,7 @@ of this script.
 .PARAMETER SkipInstaller
 Builds only portable packages and removes any previous installer from dist.
 .PARAMETER NvidiaPortable
-Create RainCherb/vodka-rtx portable release assets with an internal manifest
+Create RainCherb/VODKA-0.8-NVIDIA-ver portable release assets with an internal manifest
 and run the offline release gate. Requires Python 3.11+ and -SkipInstaller.
 Only the ZIP contains the distribution extras; use it, not the staging tree.
 .PARAMETER WithLinux
@@ -614,7 +614,7 @@ try {
     if ($NvidiaPortable) {
         [IO.File]::WriteAllText($sums, $sumLines[0] + [char]10, [Text.Encoding]::ASCII)
         $gate = Join-Path $PSScriptRoot 'check-nvidia-release.py'
-        & $python.Source -B $gate --repo RainCherb/vodka-rtx --tag "v$version" --dist $stage
+        & $python.Source -B $gate --repo RainCherb/VODKA-0.8-NVIDIA-ver --tag "v$version" --dist $stage
         if ($LASTEXITCODE -ne 0) { throw 'NVIDIA release verification failed; nothing published.' }
     } else {
         Set-Content -LiteralPath $sums -Value $sumLines -Encoding ascii

@@ -1,0 +1,29 @@
+{
+  "tag_name": "v0.8.0",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/tag/v0.8.0",
+  "assets": [
+    {
+      "name": "SHA256SUMS.txt",
+      "browser_download_url": "https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/download/v0.8.0/SHA256SUMS.txt",
+      "state": "uploaded",
+      "digest": "sha256:dcfd1c34fbe39acdceac1e66ddd9d2eca708d22953994466f9e0e40fd2f36620",
+      "size": 82
+    },
+    {
+      "name": "VODKA-0.8.0-NVIDIA-Source.zip",
+      "browser_download_url": "https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/download/v0.8.0/VODKA-0.8.0-NVIDIA-Source.zip",
+      "state": "uploaded",
+      "digest": "sha256:8c67099402d940f97c5e1e751ac9ba5d7c49190dc5a6a9336cf398680b6c0273",
+      "size": 13510999
+    },
+    {
+      "name": "vodka-win64.zip",
+      "browser_download_url": "https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/download/v0.8.0/vodka-win64.zip",
+      "state": "uploaded",
+      "digest": "sha256:e536f405ff1be180bef18337eb1f1bd8229d86ed5a0da28ac9aa38c3121a309b",
+      "size": 22576755
+    }
+  ]
+}

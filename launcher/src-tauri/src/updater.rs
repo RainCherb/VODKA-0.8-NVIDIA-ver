@@ -22,7 +22,11 @@ mod install;
 pub use history::previous_releases;
 pub(crate) use install::publish_runtimes;
 
-pub const REPO: &str = "RainCherb/vodka-rtx";
+// Only the public slug changed after v0.8.0. Keep the paired PE markers
+// stable, but never trust the former name (it could be reused on GitHub).
+const REPOSITORY_ID: u64 = 1_497_128_153;
+const OWNER_ID: u64 = 175_259_375;
+pub const REPO: &str = "RainCherb/VODKA-0.8-NVIDIA-ver";
 
 /// Read the release stamp without executing the configured runtime.
 pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
@@ -52,8 +56,12 @@ impl Source {
         "GitHub"
     }
 
+    fn repository_api(self) -> String {
+        format!("https://api.github.com/repositories/{REPOSITORY_ID}")
+    }
+
     fn api(self) -> String {
-        format!("https://api.github.com/repos/{REPO}/releases")
+        format!("{}/releases", self.repository_api())
     }
 
     fn page(self) -> String {
@@ -270,7 +278,7 @@ fn canonical_asset(version: &str, name: &str, url: &str) -> bool {
 /// GitHub normally returns one signed CDN location. Only this public
 /// repository's release object namespace is accepted. Never log the query.
 fn cdn_location(raw: &str, name: &str) -> Option<reqwest::Url> {
-    const PREFIX: &str = "/github-production-release-asset/1497128153/";
+    let prefix = format!("/github-production-release-asset/{REPOSITORY_ID}/");
     let url = reqwest::Url::parse(raw).ok()?;
     let host = url.host_str()?;
     if !matches!(host, "release-assets.githubusercontent.com" | "objects.githubusercontent.com")
@@ -281,7 +289,7 @@ fn cdn_location(raw: &str, name: &str) -> Option<reqwest::Url> {
     {
         return None;
     }
-    let id = url.path().strip_prefix(PREFIX)?;
+    let id = url.path().strip_prefix(&prefix)?;
     if !(16..=128).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return None;
     }
@@ -1491,10 +1499,11 @@ mod tests {
     #[test]
     fn only_the_pinned_release_paths_pass() {
         for name in [CHECKSUMS_NAME, ASSET_NAME] {
-            let good = format!("https://github.com/RainCherb/vodka-rtx/releases/download/v0.8.1/{name}");
+            let good = format!("https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/download/v0.8.1/{name}");
             assert!(canonical_asset("0.8.1", name, &good));
             for other in [
-                good.replace("RainCherb/vodka-rtx", "other/project"),
+                good.replace(REPO, "other/project"),
+                good.replace(REPO, "RainCherb/vodka-rtx"),
                 good.replace("github.com", "github.com.evil.example"),
                 good.replace("github.com", "evil@example.com"),
                 good.replace("v0.8.1", "v0.8.2"),

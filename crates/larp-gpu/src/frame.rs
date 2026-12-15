@@ -44,20 +44,25 @@ fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
     }
 }
 
-/// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
-/// `wait` is zero.
-fn sleep_then_spin(wait: Duration) {
+/// Measure the *actual* elapsed time, including oversleep, without a
+/// second timer around the wait. Polls keep the zero-duration fast path.
+fn sleep_then_spin(wait: Duration) -> Duration {
     if wait.is_zero() {
-        return;
+        return Duration::ZERO;
     }
-    let Some(deadline) = Instant::now().checked_add(wait) else {
-        return;
+    let started = Instant::now();
+    let Some(deadline) = started.checked_add(wait) else {
+        return Duration::ZERO;
     };
     let (coarse, _) = sleep_spin_split(wait);
     if !coarse.is_zero() {
         std::thread::sleep(coarse);
     }
-    while Instant::now() < deadline {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return now.duration_since(started);
+        }
         std::hint::spin_loop();
     }
 }
@@ -271,14 +276,15 @@ pub(crate) extern "system" fn wait(
     }
     #[cfg(feature = "replay")]
     let wait = diagnostic_wait(unpaced(), !poll, wait);
-    let wait_us = wait.min(limit).as_micros() as u64;
+    let requested = wait.min(limit);
+    let elapsed = sleep_then_spin(requested);
+    let wait_us = elapsed.as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
+    // Scheduler overshoot affects the measurement, not poll/token semantics.
     let hr = if wait > limit {
-        sleep_then_spin(limit);
         TIMEOUT
     } else {
-        sleep_then_spin(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -286,7 +292,7 @@ pub(crate) extern "system" fn wait(
     {
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
-        add(C::PaceUs, wait.min(limit).as_micros() as u64);
+        add(C::PaceUs, wait_us);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
@@ -311,7 +317,9 @@ pub(crate) extern "system" fn wait(
         flags,
         hr,
         tick,
-        wait_us = wait.as_micros() as u64,
+        requested_us = requested.as_micros() as u64,
+        wait_us,
+        overshoot_us = elapsed.saturating_sub(requested).as_micros() as u64,
         frame = current(),
         "frame wait: returned"
     );
@@ -368,11 +376,18 @@ mod tests {
             (Duration::from_micros(16_667 - 1500), Duration::from_micros(1500))
         );
 
-        let t0 = Instant::now();
-        sleep_then_spin(Duration::ZERO);
-        assert!(t0.elapsed() < Duration::from_millis(5));
+        assert_eq!(sleep_then_spin(Duration::ZERO), Duration::ZERO);
+        assert_eq!(sleep_then_spin(Duration::MAX), Duration::ZERO);
+    }
 
-        sleep_then_spin(Duration::MAX);
+    #[test]
+    fn measured_frame_wait_includes_spin_and_scheduler_lateness() {
+        for requested in [Duration::from_micros(80), Duration::from_millis(2)] {
+            let outer = Instant::now();
+            let measured = sleep_then_spin(requested);
+            assert!(measured >= requested);
+            assert!(measured <= outer.elapsed());
+        }
     }
 
     #[test]

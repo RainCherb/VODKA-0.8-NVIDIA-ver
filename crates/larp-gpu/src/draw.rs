@@ -2610,7 +2610,8 @@ fn table_constants(
         static NAMED_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static NAMED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
         let key = address >> 16;
-        if !NAMED_FULL.load(Ordering::Relaxed)
+        if tracing::enabled!(tracing::Level::DEBUG)
+            && !NAMED_FULL.load(Ordering::Relaxed)
             && RECENT.with(|recent| {
                 let index = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize;
                 recent[index].replace(Some(key)) != Some(key)
@@ -5773,7 +5774,9 @@ impl State {
         let Some(pass) = HeapPass::begin(&FRAME, &WHOLE_PASS, frame) else {
             return Some(gpu);
         };
-        let started = std::time::Instant::now();
+        let started = (tracing::enabled!(tracing::Level::DEBUG)
+            || tracing::enabled!(target: "larp_gpu::host", tracing::Level::DEBUG))
+            .then(std::time::Instant::now);
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
         // Per host heap: what each slot's buffer view reads, kept from pass
@@ -5853,8 +5856,10 @@ impl State {
             }
             why[4] = (slots.len() - named) as u64;
         }
-        for (count, n) in HEAP_PASS_WHY.iter().zip(why) {
-            count.fetch_add(n, Ordering::Relaxed);
+        if started.is_some() {
+            for (count, n) in HEAP_PASS_WHY.iter().zip(why) {
+                count.fetch_add(n, Ordering::Relaxed);
+            }
         }
         // Whether the device was there before the pass: a view that removes
         // it is named below.
@@ -5980,6 +5985,8 @@ impl State {
             }
         }
         pass.finish();
+        // Do not skip publishing or any deferred work above.
+        let Some(started) = started else { return Some(gpu) };
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);

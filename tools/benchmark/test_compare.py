@@ -23,6 +23,11 @@ def capture(intervals, metric="MsBetweenPresents", sep=",", pid=42, chain="0x1",
     return output.getvalue()
 
 
+def displayed(rows):
+    return ("Application,ProcessID,SwapChainAddress,MsBetweenPresents,DisplayedTime\n"
+            + "".join(f"vodka.exe,42,0x1,{app},{shown}\n" for app, shown in rows))
+
+
 class BenchTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -143,13 +148,66 @@ class BenchTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
 
-    def test_random_permutation(self):
+    def test_adjacent_vs_isolated(self):
+        # Same distribution, very different stalls.
+        joined = compare.stats([80] * 4 + [1000 / 60] * 7196)
+        separate = compare.stats(([80] + [1000 / 60] * 1799) * 4)
+        for key in ("fps", "low1", "p99", "ge50", "rate50", "time50"):
+            self.assertEqual(joined[key], separate[key])
+        self.assertEqual((joined["episodes50"], joined["longest50"]), (1, 320))
+        self.assertEqual((separate["episodes50"], separate["longest50"]), (4, 80))
+        self.assertAlmostEqual(separate["episode_rate50"], 4 * joined["episode_rate50"])
+
+    def test_intervals_and_gaps(self):
+        values = [10] * 98 + [33.332, 33.333, 49.999, 50, "NA", 60, 100]
+        m = compare.analyze(self.put(capture(values)))["metrics"]
+        self.assertEqual([m[k] for k in ("ge33", "ge50", "ge100")], [5, 3, 1])
+        self.assertEqual((m["episodes50"], m["longest50"]), (2, 160))
+        self.assertAlmostEqual(m["time50"], 210 * 60 / m["seconds"])
+        self.assertAlmostEqual(m["episode_rate50"], 2 * 60 / m["seconds"])
+
+    def test_shown_and_presented_do_not_mix(self):
+        records = [(10, 20), (10, "NA")] * 101
+        r = compare.analyze(self.put(displayed(records)))
+        m = r["metrics"]
+        self.assertEqual((m["fps"], m["display_fps"], m["display_p99"]), (100, 50, 20))
+        self.assertEqual((m["display_missing_pct"], r["invalid"], r["display_invalid"]), (50, 0, 0))
+        self.assertTrue(r["unknown_type"])
+        r = compare.analyze(self.put(displayed([("NA", 40)] * 110 + [(20, "NA")] * 110)))
+        self.assertEqual((r["metrics"]["fps"], r["metrics"]["display_fps"]), (50, 25))
+
+    def test_unavailable_display_does_not_invent_frames(self):
+        ok = compare.analyze(self.put(displayed([(10, 10)] * 101)))
+        none = compare.analyze(self.put(capture([10] * 101)))
+        few = compare.analyze(self.put(displayed([(10, 10)] * 99 + [(10, "NA")])))
+        bad = compare.analyze(self.put(displayed([(10, 10)] * 100 + [(10, "oops")])))
+        for run in (none, few, bad):
+            self.assertIsNone(run["metrics"]["display_fps"])
+            self.assertIsNone(run["metrics"]["display_p99"])
+            pair = compare.summarize([ok, run])["paired"]["display_fps"]
+            self.assertEqual(pair, {"deltas": [None], "median": None})
+        self.assertEqual(few["metrics"]["display_missing_pct"], 1)
+        self.assertEqual(bad["display_invalid"], 1)
+        self.assertIsNone(bad["metrics"]["display_missing_pct"])
+        self.assertIsNone(none["metrics"]["display_missing_pct"])
+
+    def test_median_of_paired_changes_can_disagree(self):
+        runs = [compare.analyze(self.put(capture([1000 / fps] * (fps * 90)))) for fps in (55, 62, 60, 59, 65, 64)]
+        report = compare.summarize(runs)
+        self.assertAlmostEqual(report["median_of_runs"]["fps"]["delta"], 2)
+        self.assertAlmostEqual(report["paired"]["fps"]["median"], -1)
+        self.assertTrue(any("расходится" in w for w in report["warnings"]))
+
+    def test_random_permutation_distribution_only(self):
         rng = random.Random(391)
         for n in (100, 101, 999, 1000, 1001, 4012):
             times = [rng.triangular(2, 90, 8) for _ in range(n)]
             first = compare.stats(times)
             rng.shuffle(times)
-            self.assertEqual(compare.stats(times), first)
+            shuffled = compare.stats(times)
+            for key, value in first.items():
+                if key not in ("episodes50", "longest50", "episode_rate50"):
+                    self.assertEqual(shuffled[key], value)
 
 if __name__ == "__main__":
     unittest.main()

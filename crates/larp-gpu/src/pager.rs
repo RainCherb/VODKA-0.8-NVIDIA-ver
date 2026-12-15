@@ -1136,6 +1136,38 @@ struct RefusalSpin {
     streak: u32,
 }
 
+// A raw yield on every refusal can saturate the pool lock. Keep the
+// existing throttle by default. LARP_PAGER_YIELD=1 allows just one extra
+// cooperative retry per thread, refusal class and uninterrupted streak.
+fn pager_yield_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_PAGER_YIELD").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefusalAction {
+    Retry,
+    Yield,
+    Park,
+}
+
+impl RefusalSpin {
+    fn next_action(&mut self, epoch: u64, allow_yield: bool) -> RefusalAction {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.streak = 0;
+        }
+        self.streak = self.streak.saturating_add(1);
+        if self.streak <= REFUSAL_SPIN_THRESHOLD {
+            RefusalAction::Retry
+        } else if allow_yield && self.streak == REFUSAL_SPIN_THRESHOLD + 1 {
+            RefusalAction::Yield
+        } else {
+            RefusalAction::Park
+        }
+    }
+}
+
 thread_local! {
     static REFUSAL_SPIN: std::cell::RefCell<[RefusalSpin; REFUSAL_KINDS]> = const {
         std::cell::RefCell::new([RefusalSpin { epoch: 0, streak: 0 }; REFUSAL_KINDS])
@@ -1177,23 +1209,14 @@ fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait
     }
     let epoch = kind.epoch();
     let idx = kind.spin_index();
-    let should_wait = REFUSAL_SPIN.with(|cell| {
-        let mut spins = cell.borrow_mut();
-        let spin = &mut spins[idx];
-        if spin.streak == 0 || spin.epoch != epoch {
-            spin.epoch = epoch;
-            spin.streak = 1;
-            false
-        } else {
-            spin.streak = spin.streak.saturating_add(1);
-            spin.streak > REFUSAL_SPIN_THRESHOLD
-        }
-    });
+    let allow_yield = pager_yield_enabled();
+    let action = REFUSAL_SPIN.with(|cell| cell.borrow_mut()[idx].next_action(epoch, allow_yield));
     REFUSAL_SPIN_ACTIVE.set(true);
-    if !should_wait {
-        return;
+    match action {
+        RefusalAction::Retry => {}
+        RefusalAction::Yield => std::thread::yield_now(),
+        RefusalAction::Park => kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait),
     }
-    kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait);
 }
 
 fn backoff_refusal_with(kind: RefusalKind, backoff: Duration) {
@@ -2124,7 +2147,7 @@ mod tests {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let handle = std::thread::spawn(move || {
             reset_refusal_spin();
-            for _ in 0..REFUSAL_SPIN_THRESHOLD {
+            for _ in 0..(REFUSAL_SPIN_THRESHOLD + u32::from(pager_yield_enabled())) {
                 backoff_refusal_with(kind, backoff);
             }
             let wait_start = std::time::Instant::now();
@@ -2323,6 +2346,25 @@ mod tests {
     }
 
     #[test]
+    fn refusal_policy_bounds_cooperative_retries_and_preserves_legacy_mode() {
+        for allow_yield in [false, true] {
+            let mut spin = RefusalSpin::default();
+            for epoch in [1, 2] {
+                for _ in 0..REFUSAL_SPIN_THRESHOLD {
+                    assert_eq!(spin.next_action(epoch, allow_yield), RefusalAction::Retry);
+                }
+                let first = if allow_yield { RefusalAction::Yield } else { RefusalAction::Park };
+                assert_eq!(spin.next_action(epoch, allow_yield), first);
+                for _ in 0..1024 {
+                    assert_eq!(spin.next_action(epoch, allow_yield), RefusalAction::Park);
+                }
+                spin.streak = u32::MAX;
+                assert_eq!(spin.next_action(epoch, allow_yield), RefusalAction::Park);
+            }
+        }
+    }
+
+    #[test]
     fn refusal_backoff_skips_short_bursts_and_times_out() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         reset_refusal_spin();
@@ -2342,7 +2384,7 @@ mod tests {
 
         notify_freed(true, FreedSlots::default());
         let t2 = std::time::Instant::now();
-        for _ in 0..REFUSAL_SPIN_THRESHOLD {
+        for _ in 0..(REFUSAL_SPIN_THRESHOLD + u32::from(pager_yield_enabled())) {
             backoff_refusal_with(RefusalKind::Budget, Duration::from_millis(200));
         }
         assert!(t2.elapsed() < Duration::from_millis(50), "notify_freed(true, _) must restore budget burst");

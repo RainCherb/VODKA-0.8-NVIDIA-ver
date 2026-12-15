@@ -4963,6 +4963,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // Whether any build's scratch is the title's (its resource is not
         // known here, so an inter-build barrier then stays global).
         let title_scratch = build_memory.iter().any(|(at, ..)| at.is_ok());
+        // This call's destination and scratch resources stay alive and
+        // unchanged through the loop. Reuse the CPU description, never
+        // the GPU ordering: emit a barrier at every boundary as before.
+        let barriers = std::cell::LazyCell::new(|| build_barriers(&build_resources, scratch.as_ref(), title_scratch));
         let mut batch = (descs.len() > 1).then(BuildBatch::default);
         for ((desc, k, slot), (at, scratch_size, result_size)) in descs.iter_mut().zip(build_memory) {
             desc.ScratchAccelerationStructureData = match at {
@@ -4978,7 +4982,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     scratch_size,
                 )
             }) {
-                l4.ResourceBarrier(&build_barriers(&build_resources, scratch.as_ref(), title_scratch));
+                l4.ResourceBarrier(barriers.as_slice());
             }
             let info = slot.filter(|s| s.query).map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s.index),
@@ -5080,6 +5084,25 @@ mod uav_barrier_tests {
     fn is_global(barrier: &D3D12_RESOURCE_BARRIER) -> bool {
         // SAFETY: every barrier here was just built as a UAV barrier.
         unsafe { barrier.Anonymous.UAV.pResource.is_none() }
+    }
+
+    #[test]
+    fn repeat_scratch_conflicts_keep_every_barrier_and_share_the_description() {
+        let mut batch = super::BuildBatch::default();
+        let made = std::cell::Cell::new(0);
+        let barriers = std::cell::LazyCell::new(|| {
+            made.set(made.get() + 1);
+            build_barriers(&[], None, true)
+        });
+        let mut emitted = Vec::new();
+        for (i, scratch) in [0x8000, 0x8100, 0x8100, 0x8100].into_iter().enumerate() {
+            if batch.push(false, 0x1000 + i as u64 * 0x100, 0x100, scratch, 0x100) {
+                assert!(is_global(&barriers.as_slice()[0]));
+                emitted.push(i);
+            }
+            assert_eq!(made.get(), usize::from(i >= 2));
+        }
+        assert_eq!(emitted, [2, 3]);
     }
 
     #[test]

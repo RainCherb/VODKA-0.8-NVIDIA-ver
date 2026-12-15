@@ -58,6 +58,12 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
+/// Only the expanded panel displays the card's busy estimate.
+#[inline]
+pub(crate) fn needs_card_clock() -> bool {
+    Size::of(toggles()) == Size::Full
+}
+
 /// Cycles the performance overlay: Off -> Simple -> Full -> Off.
 pub fn toggle() {
     toggles();
@@ -81,19 +87,26 @@ pub fn toggle() {
     }
 }
 
-/// Swap chain presents so far, on either path (the title's frames, and
-/// frame generation's own with them).
+/// Successful DXGI submissions (plain/FSR) or each SDK's actual reported
+/// count (DLSS-G/XeSS), never both for one frame. This is not a scanout
+/// measurement. A missing sample breaks the window even between refreshes.
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
+static PRESENT_GAPS: AtomicU64 = AtomicU64::new(0);
 
-/// A swap chain present was made.
-pub(crate) fn presented() {
-    PRESENTS.fetch_add(1, Ordering::Relaxed);
+pub(crate) fn presented(count: Option<u32>) {
+    if let Some(n) = count.filter(|&n| n > 0) {
+        PRESENTS.fetch_add(u64::from(n), Ordering::Relaxed);
+    } else {
+        PRESENT_GAPS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-/// Frames shown by a present beyond the one it was given: those Streamline's
-/// frame generation adds to it.
-pub(crate) fn presented_more(n: u64) {
-    PRESENTS.fetch_add(n, Ordering::Relaxed);
+/// Do not turn time spent occluded into a fake slow frame on resume.
+/// Keep earlier real hitches; only skip the interrupted interval.
+pub(crate) fn title_gap() {
+    if let Some(s) = sampler::lock().as_mut() {
+        s.skip_interval();
+    }
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
@@ -341,7 +354,7 @@ mod sampler {
 
     use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, toggles};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, PRESENT_GAPS, Size, TOGGLES, toggles};
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
@@ -374,6 +387,9 @@ mod sampler {
         refreshed: Option<Instant>,
         /// The presents' count at the last refreshes, oldest first.
         presents: VecDeque<(Instant, u64)>,
+        // Epoch and generator (including its configured multiplier) at
+        // sampling time, not whatever is active when the worker draws.
+        present_key: Option<(u64, u32)>,
     }
 
     impl Sampler {
@@ -387,6 +403,7 @@ mod sampler {
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                present_key: None,
             }
         }
 
@@ -410,6 +427,30 @@ mod sampler {
             changed
         }
 
+        pub(super) fn skip_interval(&mut self) {
+            self.refreshed = None;
+            self.presents.clear();
+        }
+
+        fn observe_presents(&mut self, now: Instant, key: Option<(u64, u32)>, count: u64) {
+            if self.present_key != key {
+                self.presents.clear();
+                self.present_key = key;
+            }
+            if key.is_some() {
+                self.presents.push_back((now, count));
+                if self.presents.len() > PRESENT_SAMPLES {
+                    self.presents.pop_front();
+                }
+            }
+        }
+
+        fn submitted_rate(&self) -> Option<f64> {
+            let &(t0, c0) = self.presents.front()?;
+            let &(t1, c1) = self.presents.back()?;
+            (t1 > t0 && c1 > c0).then(|| (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
+        }
+
         fn tenth_row(&self, ms: f32) -> Row {
             if self.render_key.is_some() && self.minute.len() < 1_000 {
                 // No complete thousandth yet. The longest row remains visible.
@@ -429,6 +470,7 @@ mod sampler {
             self.times.clone_from(&from.times);
             self.minute.clone_from(&from.minute);
             self.presents.clone_from(&from.presents);
+            self.present_key = from.present_key;
         }
     }
 
@@ -601,10 +643,14 @@ mod sampler {
             return;
         }
         s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
-        if s.presents.len() > PRESENT_SAMPLES {
-            s.presents.pop_front();
-        }
+        // The generator key selects the series, never a multiplier for the count.
+        let generator = if crate::xefg::presents() {
+            Some(0)
+        } else {
+            crate::dlssfg::running().map(|g| 1 + (g as u32) * 8 + crate::dlssfg::generated_each())
+        };
+        let key = generator.map(|g| (PRESENT_GAPS.load(Ordering::Relaxed), g));
+        s.observe_presents(now, key, PRESENTS.load(Ordering::Relaxed));
         if start_worker() {
             stage(s);
         } else {
@@ -742,18 +788,6 @@ mod sampler {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
-            let each = crate::dlssfg::generated_each();
-            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
-            let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
-                }
-                _ => None,
-            };
             let (mut n, mut sum) = (0u32, 0.0f32);
             // At high frame rates the graph covers less than one second.
             for &ms in self.minute.iter().rev() {
@@ -768,10 +802,13 @@ mod sampler {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
                 let mut after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
-                if let Some(shown) = shown {
-                    let shown = format!("({shown:.0})");
+                if self.present_key.is_some() {
+                    let (shown, tone) = match self.submitted_rate() {
+                        Some(rate) => (format!("({rate:.0})"), Tone::Rgb(super::super::ok_rgb())),
+                        None => ("(-)".to_owned(), Tone::Dim),
+                    };
                     let width = shown.chars().count() as u16;
-                    head.push(span(after, shown, Tone::Rgb(super::super::ok_rgb())));
+                    head.push(span(after, shown, tone));
                     after += width + 1;
                 }
                 head.push(span(after, "fps", Tone::Dim));
@@ -900,6 +937,32 @@ mod sampler {
     mod tests {
         use super::*;
         use crate::framewarp::OverlayStats;
+
+        #[test]
+        fn submitted_fps_never_estimates_or_spans_invalid_intervals() {
+            let now = Instant::now();
+            let mut s = Sampler::new(Size::Simple as u32, now);
+            let fg = Some((0, 3));
+            s.observe_presents(now, fg, 30);
+            assert_eq!(s.submitted_rate(), None);
+            s.observe_presents(now + REFRESH, fg, 54);
+            assert_eq!(s.submitted_rate(), Some(96.0)); // 24 reported, not 24 * 3.
+            let reset = Some((1, 3));
+            s.observe_presents(now + REFRESH * 2, reset, 57);
+            assert_eq!(s.submitted_rate(), None);
+            s.observe_presents(now + REFRESH * 3, reset, 57);
+            assert_eq!(s.submitted_rate(), None);
+            s.observe_presents(now + REFRESH * 4, Some((1, 2)), 80);
+            assert_eq!(s.submitted_rate(), None);
+            s.observe_presents(now + REFRESH * 5, None, 90);
+            assert_eq!(s.present_key, None);
+            assert!(s.presents.is_empty());
+            s.minute.push_back(600.0);
+            s.refreshed = Some(now);
+            s.skip_interval();
+            assert!(s.refreshed.is_none());
+            assert_eq!(s.minute.back(), Some(&600.0));
+        }
 
         #[test]
         fn upscaler_change_starts_a_new_series_but_f9_resize_does_not() {

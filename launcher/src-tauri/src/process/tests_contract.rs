@@ -67,7 +67,6 @@ fn play() -> Env {
         ("LARP_MNK_BINDINGS", "@/game $ 雪/bindings.ini"),
         ("LARP_OVERLAY_THEME", "ember"),
         ("LARP_PERF_OVERLAY", "0"),
-        ("LARP_SUBRENDER_WORKERS", "8"),
     ]);
     env
 }
@@ -143,6 +142,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         vice_city_pack: true,
         dlss_preset: "K".into(),
         dlss_int8: "m-int8".into(),
+        use_mfg_unlocker: true,
         mip_bias: Some(-0.5),
         subrender_workers: 5,
         lazy_pipelines: true,

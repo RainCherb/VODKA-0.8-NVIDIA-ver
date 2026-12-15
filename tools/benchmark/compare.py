@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VODKA 0.8: compare PresentMon per-frame CSVs. Offline; standard library only."""
+"""VODKA 0.8.1: compare PresentMon per-frame CSVs. Offline; standard library only."""
 import argparse
 import csv
 import io
@@ -13,15 +13,37 @@ from statistics import median
 MAX_BYTES = 64 * 1024 * 1024
 FIELDS = ("MsBetweenPresents", "FrameTime", "MsBetweenAppStart")
 NAMES = {
-    "frames": "Интервалы", "seconds": "Секунды", "fps": "Средний FPS",
-    "low1": "1% low, FPS", "low01": "0,1% low, FPS",
-    "p50": "Медиана, мс", "p95": "P95, мс", "p99": "P99, мс",
-    "p999": "P99,9, мс", "max": "Максимум, мс",
-    "ge50": "Кадры ≥50 мс", "ge100": "Кадры ≥100 мс",
-    "rate50": "≥50 мс / мин", "rate100": "≥100 мс / мин",
+    "frames": "Интервалы",
+    "seconds": "Секунды",
+    "fps": "Средний FPS",
+    "low1": "1% low, FPS",
+    "low01": "0,1% low, FPS",
+    "p50": "Медиана, мс",
+    "p95": "P95, мс",
+    "p99": "P99, мс",
+    "p999": "P99,9, мс",
+    "max": "Максимум, мс",
+    "ge33": "Кадры ≥33,333 мс",
+    "ge50": "Кадры ≥50 мс",
+    "ge100": "Кадры ≥100 мс",
+    "rate33": "≥33,333 мс / мин",
+    "rate50": "≥50 мс / мин",
+    "rate100": "≥100 мс / мин",
+    "episodes50": "Серии ≥50 мс",
+    "episode_rate50": "Серии ≥50 мс / мин",
+    "longest50": "Длиннейшая серия, мс",
+    "time50": "В сериях, мс / мин",
+    "display_fps": "Показ: FPS",
+    "display_p99": "Показ: P99, мс",
+    "display_missing_pct": "Не показаны, %",
 }
 NUM = re.compile(r"[+]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?")
 TYPES = {"", "application", "unknown", "none", "na", "n/a", "not set", "notset", "0", "1"}
+
+
+def positive_ms(raw):
+    value = float(raw.replace(",", ".")) if NUM.fullmatch(raw) else 0
+    return value if 0 < value < math.inf and math.isfinite(1000 / value) else None
 
 
 def read_streams(path):
@@ -53,22 +75,51 @@ def read_streams(path):
         if "application" in cols and field("application").replace("\\", "/").split("/")[-1] != "vodka.exe":
             continue
         key = (field("processid"), field("swapchainaddress"))
-        group = groups.setdefault(key, {"pid": key[0], "chain": key[1], "ms": [], "invalid": 0, "other": 0})
-        if field("frametype") not in TYPES:
+        if key not in groups:
+            groups[key] = {"pid": key[0], "chain": key[1], "ms": [], "breaks": set(),
+                           "invalid": 0, "other": 0, "unknown_type": False,
+                           "display": [] if "displayedtime" in cols else None,
+                           "not_shown": 0, "display_invalid": 0}
+        group = groups[key]
+        kind = field("frametype")
+        if kind not in TYPES:
             group["other"] += 1
-        raw = field(metric.lower())
-        value = float(raw.replace(",", ".")) if NUM.fullmatch(raw) else 0
-        if 0 < value < math.inf and math.isfinite(1000 / value):
+        if kind not in ("application", "1"):
+            group["unknown_type"] = True
+        value = positive_ms(field(metric.lower()))
+        if value is not None:
             group["ms"].append(value)
         else:
             group["invalid"] += 1
+            group["breaks"].add(len(group["ms"]))
+        # DisplayedTime is independent of CPU and Present intervals. NA is
+        # an undisplayed frame, not a zero-length display or a missing draw.
+        if group["display"] is not None:
+            raw = field("displayedtime")
+            if raw in ("na", "n/a"):
+                group["not_shown"] += 1
+            elif (duration := positive_ms(raw)) is not None:
+                group["display"].append(duration)
+            else:
+                group["display_invalid"] += 1
     streams = sorted(groups.values(), key=lambda s: -len(s["ms"]))
     if not streams:
         raise ValueError("Нет интервалов vodka.exe. Выберите игровой процесс и покадровый CSV.")
     return metric, missing, streams
 
 
-def stats(times):
+def stats(times, breaks=()):
+    # This calculation must precede sorting. A bad CSV interval breaks a
+    # run; a different swapchain interleaved into the same file does not.
+    starts = 0
+    current = longest = 0.0
+    for i, ms in enumerate(times):
+        if i in breaks or ms < 50:
+            current = 0.0
+        if ms >= 50:
+            starts += int(current == 0)
+            current += ms
+            longest = max(longest, current)
     ordered = sorted(times)
     n = len(ordered)
     if n < 100:
@@ -84,6 +135,7 @@ def stats(times):
         count = (n + denom - 1) // denom
         return 1000 * count / math.fsum(ordered[-count:]) if n >= denom else None
 
+    g33 = sum(ms >= 33.333 for ms in ordered)
     g50 = sum(ms >= 50 for ms in ordered)
     g100 = sum(ms >= 100 for ms in ordered)
     return {
@@ -91,9 +143,25 @@ def stats(times):
         "low1": low(100), "low01": low(1000), "p50": median(ordered),
         "p95": percentile(950), "p99": percentile(990),
         "p999": percentile(999) if n >= 1000 else None,
-        "max": ordered[-1], "ge50": g50, "ge100": g100,
-        "rate50": 60000 * g50 / total, "rate100": 60000 * g100 / total,
+        "max": ordered[-1], "ge33": g33, "ge50": g50, "ge100": g100,
+        "rate33": 60000 * g33 / total, "rate50": 60000 * g50 / total, "rate100": 60000 * g100 / total,
+        "episodes50": starts, "episode_rate50": 60000 * starts / total, "longest50": longest,
+        "time50": math.fsum(ms for ms in ordered if ms >= 50) / total * 60000,
     }
+
+
+def display_stats(group):
+    result = {"display_fps": None, "display_p99": None, "display_missing_pct": None}
+    durations = group["display"]
+    if durations is None or group["display_invalid"]:
+        return result
+    skipped = group["not_shown"]
+    result["display_missing_pct"] = 100 * skipped / (len(durations) + skipped)
+    if len(durations) >= 100:
+        shown = stats(durations)
+        result["display_fps"] = shown["fps"]
+        result["display_p99"] = shown["p99"]
+    return result
 
 
 def analyze(path, stream=0):
@@ -108,8 +176,11 @@ def analyze(path, stream=0):
     if selected["other"]:
         raise ValueError("Обнаружены повторные, сгенерированные или нераспознанные типы кадров. "
                          "Отключите генерацию кадров и повторите запись.")
+    metrics = stats(selected["ms"], selected["breaks"])
+    metrics.update(display_stats(selected))
     return {"metric": metric, "missing": missing, "pid": selected["pid"], "chain": selected["chain"],
-            "invalid": selected["invalid"], "metrics": stats(selected["ms"])}
+            "invalid": selected["invalid"], "unknown_type": selected["unknown_type"],
+            "display_invalid": selected["display_invalid"], "metrics": metrics}
 
 
 def summarize(runs):
@@ -131,12 +202,23 @@ def summarize(runs):
         warnings.append("Не все идентификаторы потока доступны. Убедитесь, что записана только игра.")
     if any(r["metrics"]["frames"] < 1000 for r in runs):
         warnings.append("Для 0,1% low и P99,9 во всех записях нужно от 1000 интервалов.")
-    summary = {}
+    if any(r["unknown_type"] for r in runs):
+        warnings.append("FrameType отсутствует или неизвестен. Проверьте вручную, что генерация кадров выключена.")
+    if any(r["display_invalid"] for r in runs):
+        warnings.append("В DisplayedTime есть некорректные значения. Для этой записи показ не оценивается.")
+    if any(r["metrics"]["display_fps"] is None for r in runs):
+        warnings.append("Для оценки показа нужны минимум 100 положительных значений DisplayedTime в каждой записи.")
+    summary, paired = {}, {}
     for key in NAMES:
         a, b = ([r["metrics"][key] for r in runs[i::2]] for i in (0, 1))
         x, y = (median(v) if None not in v else None for v in (a, b))
         summary[key] = {"a": x, "b": y, "delta": y - x if None not in (x, y) else None}
-    return {"metric": runs[0]["metric"], "warnings": warnings, "median_of_runs": summary, "runs": runs}
+        deltas = [v - u if None not in (u, v) else None for u, v in zip(a, b)]
+        paired[key] = {"deltas": deltas, "median": median(deltas) if None not in deltas else None}
+    if any(summary[k]["delta"] * paired[k]["median"] < 0 for k in ("fps", "low1", "p99", "episode_rate50")):
+        warnings.append("Направление изменений по парам и по общим медианам расходится. Сверьте пары и разброс.")
+    return {"metric": runs[0]["metric"], "warnings": warnings, "median_of_runs": summary,
+            "paired": paired, "runs": runs}
 
 
 def main():
@@ -167,13 +249,15 @@ def main():
     for i, r in enumerate(runs):
         print(f"{'AB'[i%2]}{1+i//2}: PID {r['pid'] or '?'}, цепочка {r['chain'] or '?'}, "
               f"пропущено {r['invalid']}, FPS {r['metrics']['fps']:.2f}")
-    print(f"{'Показатель':<20} {'A':>12} {'B':>12} {'B минус A':>12}")
+    print(f"{'Показатель':<22} {'A':>12} {'B':>12} {'B минус A':>12} {'Δ по парам':>12}")
     for key, vals in report["median_of_runs"].items():
         cells = ["н/д" if n is None else f"{n:+.2f}" if k == "delta" else f"{n:.2f}" for k, n in vals.items()]
-        print(f"{NAMES[key]:<20} " + " ".join(f"{cell:>12}" for cell in cells))
+        paired = report["paired"][key]["median"]
+        cells.append("н/д" if paired is None else f"{paired:+.2f}")
+        print(f"{NAMES[key]:<22} " + " ".join(f"{cell:>12}" for cell in cells))
     for warning in report["warnings"]:
         print("! " + warning)
-    print("Это интервалы приложения, а не измерение частоты обновления экрана или качества изображения.")
+    print("Δ по парам = медиана разностей Bᵢ–Aᵢ. Показ рассчитан отдельно по DisplayedTime, не по Present.")
 
 
 if __name__ == "__main__":

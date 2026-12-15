@@ -484,7 +484,7 @@ fn cut(this: This, wait: ValueWait) {
     let open = crate::query::hand_over(current);
     current.close();
     static CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+    if tracing::enabled!(tracing::Level::DEBUG) && CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
         tracing::debug!(parts = list.earlier.len() + 2, "command lists: a list is cut at a wait for a memory value");
     }
     if let Some(done) = list.host.replace(fresh) {
@@ -590,7 +590,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
     current.end_at_write();
     current.close();
     static ENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if ENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+    if tracing::enabled!(tracing::Level::DEBUG) && ENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
         tracing::debug!(
             parts = list.earlier.len() + 2,
             address = format_args!("{address:#x}"),
@@ -1531,8 +1531,11 @@ extern "system" fn copy_texture_region(
         // and 1x1 RGBA32F, 80 and 16 bytes: one run), and read a buffer
         // nobody wrote.
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let made = read_back(list, dst, x, y, z, src, source_box);
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return;
+        }
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n <= 16 || n.is_multiple_of(4096) || made.is_err() {
             static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             if made.is_err() && REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
@@ -2637,7 +2640,9 @@ mod state {
 }
 
 fn count_draw() {
-    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if crate::queue::present_counts() {
+        DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
@@ -2743,7 +2748,9 @@ pub(crate) fn take_indirect() -> u64 {
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn count_dispatch() {
-    DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if crate::queue::present_counts() {
+        DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2849,7 +2856,7 @@ fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Opt
         mask,
     };
     static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 12 {
+    if tracing::enabled!(tracing::Level::DEBUG) && SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 12 {
         tracing::debug!(
             address = format_args!("{address:#x}"),
             comparison,

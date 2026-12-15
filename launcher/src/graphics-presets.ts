@@ -27,14 +27,18 @@ function presetOverrides(): [string, string][] {
 
 function upscalingPreset(nvidia: boolean, mode: string): GraphicsPreset {
   const provider = nvidia ? 'dlss' : 'fsr'
+  // RTX 40 supports native 2x; RTX 50 also supports MFG. Never enable an
+  // experimental DLL as a side effect of applying a graphics preset.
+  const native2x = hasNativeMfg(state.hardware) ||
+    /(?:^|\s)RTX\s+40[1-9]\d(?:Ti|D)?(?:\s|$|\0)/i.test(state.hardware?.gpu ?? '')
+  const generation = !nvidia || native2x || state.config.launch.useMfgUnlocker ? '2x' : 'off'
   const settings: Values = {
-    upscaler: provider, upscaler_mode: mode, frame_generator: provider, frame_generation: '2x',
+    upscaler: provider, upscaler_mode: mode, frame_generator: provider, frame_generation: generation,
   }
   // Compute the writable subset once. Matching, preview and apply must agree.
   for (const [key] of presetOverrides()) delete settings[key]
   if (nvidia) settings.reflex = 'on'
-  // Preserve any explicit legacy preference on a native MFG GPU.
-  return { launch: nvidia && !hasNativeMfg(state.hardware) ? { useMfgUnlocker: true } : {}, settings }
+  return { launch: {}, settings }
 }
 
 function graphicsPresets() {
@@ -49,10 +53,10 @@ function graphicsPresets() {
     const mode = profile.mode === 'native' && !nvidia ? t('Native') : formatChoiceLabel(profile.mode)
     const description = [
       profile.console === 'series-s' ? 'Series S' : 'Series X',
-      ...(presetOverrides().length
+      ...(presetOverrides().length || settings.frame_generation === 'off'
         ? [upscalingPresetLabel(nvidia, profile.mode)]
         : [t('{0} {1} + {0} FG 2×', nvidia ? 'DLSS' : 'FSR', mode),
-          ...(nvidia ? [launch.useMfgUnlocker ? t('Reflex and MFG-Unlocker on') : 'NVIDIA Reflex'] : [])]),
+          ...(nvidia ? ['NVIDIA Reflex'] : [])]),
       t('Textures {0}', formatChoiceLabel(profile.texture)),
       t('Draw distance {0}', profile.draw), t('Crowds and traffic {0}', profile.density),
       t('Motion blur and depth of field {0}', formatChoiceLabel(profile.blur)),
@@ -105,17 +109,20 @@ function applyGraphicsPreset(id: string): void {
 function upscalingPresetLabel(nvidia: boolean, mode = 'quality'): string {
   const overrides = presetOverrides()
   if (overrides.length) {
-    const { settings, launch } = upscalingPreset(nvidia, mode)
+    const { settings } = upscalingPreset(nvidia, mode)
     const applied = ['upscaler', 'upscaler_mode', 'frame_generator', 'frame_generation']
       .filter(key => key in settings)
       .map(key => t('{0}: {1}', t(state.definitions.get(key)?.label ?? key), formatChoiceLabel(settings[key])))
-    if (nvidia) applied.push(launch.useMfgUnlocker ? t('Reflex and MFG-Unlocker on') : 'NVIDIA Reflex')
+    if (nvidia) applied.push('NVIDIA Reflex')
     const excluded = overrides.map(([key, value]) =>
       t('{0}: {1}', t(state.definitions.get(key)?.label ?? key), formatChoiceLabel(value)))
     return [...applied, t('Unchanged by preset · {0}', excluded.join(', '))].join(' · ')
   }
-  if (nvidia && hasNativeMfg(state.hardware)) return t('{0} {1} + {0} FG 2×', 'DLSS', t('Quality')) + ' + NVIDIA Reflex'
-  return nvidia ? t('DLSS Quality + DLSS FG 2× + Reflex + MFG-Unlocker') : t('FSR Quality + FSR FG 2×')
+  if (!nvidia) return t('FSR Quality + FSR FG 2×')
+  const label = formatChoiceLabel(mode)
+  return upscalingPreset(true, mode).settings.frame_generation === 'off'
+    ? `DLSS ${label} + NVIDIA Reflex · ${t('Frame generation')}: ${t('Off')}`
+    : t('{0} {1} + {0} FG 2×', 'DLSS', label) + ' + NVIDIA Reflex'
 }
 
 // The Settings shortcut changes only upscaling and frame generation.

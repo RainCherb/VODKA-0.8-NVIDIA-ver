@@ -613,19 +613,28 @@ pub(crate) fn before_present() {
     }
 }
 
-/// Right after the present call: what the present showed.
-pub(crate) fn after_present() {
+fn observed_count(submitted: bool, result: i32, status: &PresentStatus) -> Option<u32> {
+    (submitted && result == 0 && status.frame_gen_result >= 0 && status.frames_presented != 0)
+        .then_some(status.frames_presented)
+}
+
+/// Right after the present call: what this present reported, not the
+/// multiplier of an earlier successful present applied to an entire second.
+pub(crate) fn after_present(submitted: bool) -> Option<u32> {
     let mut running = held();
-    let Some(r) = running.as_mut() else { return };
-    let Some(api) = api() else { return };
+    let r = running.as_mut()?;
+    let api = api()?;
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let result = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
-    }
+        (api.last_status)(r.fg, &mut status)
+    };
+    let observed = observed_count(submitted, result, &status);
     r.id = r.id.wrapping_add(1);
-    r.meter.presented(status.frames_presented);
+    if let Some(n) = observed {
+        r.meter.presented(n);
+    }
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
     if r.enabled && status.frame_gen_result < 0 {
@@ -636,12 +645,24 @@ pub(crate) fn after_present() {
             tracing::warn!(result = status.frame_gen_result, "XeSS frame generation: generating failed; paused for this frame");
         }
         set_enabled(api, r, false);
-        return;
+        return None;
     }
-    if status.frames_presented > 1 {
+    if observed.is_some_and(|n| n > 1) {
         if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
-        SHOWN_EACH.store(status.frames_presented, Relaxed);
     }
+    SHOWN_EACH.store(observed.unwrap_or(0), Relaxed);
+    observed
+}
+
+#[test]
+fn xess_counts_only_the_current_successful_report() {
+    let mut status = PresentStatus { frames_presented: 2, ..Default::default() };
+    assert_eq!(observed_count(true, 0, &status), Some(2));
+    assert_eq!(observed_count(false, 0, &status), None);
+    assert_eq!(observed_count(true, -1, &status), None);
+    status.frame_gen_result = -1;
+    assert_eq!(observed_count(true, 0, &status), None);
+    assert_eq!(observed_count(true, 0, &PresentStatus::default()), None);
 }

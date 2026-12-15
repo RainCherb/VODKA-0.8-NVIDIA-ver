@@ -14,9 +14,10 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "RainCherb/vodka-rtx"
+REPO = "RainCherb/VODKA-0.8-NVIDIA-ver"
 ARCHIVE = "vodka-win64.zip"
 SUMS = "SHA256SUMS.txt"
+# Protocol marker, NOT a repository URL; shared by every pair since v0.8.0.
 MARKER = b"VODKA-CHANNEL:RainCherb/vodka-rtx;"
 BOOTSTRAP = {"vodka-portable.txt", "WebView2Loader.dll"}
 LIMIT = 256 << 20
@@ -33,6 +34,9 @@ def git(*args):
 
 def repository(name, tag):
     require(name == REPO and os.getenv("GITHUB_REPOSITORY", REPO) == REPO, "Wrong repository")
+    require(os.getenv("GITHUB_REPOSITORY_ID", "1497128153") == "1497128153"
+            and os.getenv("GITHUB_REPOSITORY_OWNER_ID", "175259375") == "175259375",
+            "Wrong GitHub repository or owner ID")
     if "origin" in git("remote").splitlines():
         bases = {f"https://github.com/{REPO}", f"git@github.com:{REPO}", f"ssh://git@github.com/{REPO}"}
         for mode in [[], ["--push"]]:
@@ -64,8 +68,8 @@ def executable(data, subsystem, prefix):
     at, = struct.unpack_from("<I", data, 60)
     require(data[at:at+6] == b"PE\0\0\x64\x86" and data[at+24:at+26] == b"\x0b\x02"
             and struct.unpack_from("<H", data, at+92)[0] == subsystem, "Invalid PE32+ target")
-    require(MARKER in data, "Wrong release channel")
     role = b"runner" if subsystem == 3 else b"launcher"
+    require(MARKER + b"VODKA-ROLE:" + role + b";" in data, "Wrong release channel")
     require(set(re.findall(rb"VODKA-ROLE:([a-z]+);", data)) == {role}, "Wrong executable role")
     ids = set(re.findall(rb"VODKA-BUILD-ID:([a-z0-9-]+);", data))
     require(len(ids) == 1, "Expected one build identity")

@@ -318,11 +318,15 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 16
 }
 
+// Keep the reservation on the constructing thread, not in every hot
+// Shadow. A candidate may lose a publication race after D3D12 succeeded.
+type PendingCharge = Option<crate::cardmem::PlaceReservation<'static>>;
+
 /// A buffer of `size` bytes in the card's memory for a title buffer's
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
+fn card_for(size: u64, spilled: &mut bool, charge: &mut PendingCharge) -> Option<ID3D12Resource> {
     let (least, most) = (CARD_LEAST, CARD_MOST);
     if size < least || size >= 1 << 30 {
         return None;
@@ -332,11 +336,11 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
         return None;
     }
     // Only while the card has room by the layer's budget
-    // (`crate::cardmem::may_place`), and [`CARD_MOST`] at most.
-    if !crate::cardmem::may_place(size) {
+    // (`crate::cardmem::reserve_place`), and [`CARD_MOST`] at most.
+    let Some(reservation) = crate::cardmem::reserve_place(size) else {
         *spilled = true;
         return None;
-    }
+    };
     if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         *spilled = true;
@@ -345,6 +349,8 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+    } else {
+        *charge = Some(reservation);
     }
     buffer
 }
@@ -432,15 +438,19 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 
 /// A buffer of `size` bytes in the card's memory that the CPU maps, for a
 /// window, if it is to be there ([`WINDOW_MAPPED_MOST`]).
-fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
+fn window_mapped_for(size: u64, spilled: &mut bool, charge: &mut PendingCharge) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
-    let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
-        if room {
+    // A card without GPU_UPLOAD never consumes room, not even briefly.
+    if !host.card_mapped_supported() {
+        return None;
+    }
+    let reservation = crate::cardmem::reserve_place(size);
+    if reservation.is_none() || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+        if reservation.is_some() {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
         MAPPED[2].fetch_add(1, Ordering::Relaxed);
-        *spilled = size >= CARD_LEAST && crate::cardmem::placeline::enabled() && host.card_mapped_supported();
+        *spilled = size >= CARD_LEAST && crate::cardmem::placeline::enabled();
         return None;
     }
     let made = host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true);
@@ -448,6 +458,7 @@ fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *
         MAPPED[0].fetch_sub(size, Ordering::Relaxed);
     } else {
         MAPPED[1].fetch_add(1, Ordering::Relaxed);
+        *charge = reservation;
     }
     made
 }
@@ -5453,12 +5464,13 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
         let bytes = seen.end - key.0;
         // Made with no lock held.
         let needs_card = matches!(plan, Plan::Uploaded(_) | Plan::Owned);
+        let mut charge = None;
         let candidate = match plan {
             Plan::Uploaded(object) => Shadow::uploaded_copy(object).map(Arc::new),
             Plan::Owned => Shadow::owned_copy(key.0, bytes, false).map(Arc::new),
             Plan::Fed(from, to) => fed_for(key.0, bytes, from, to)
-                .or_else(|| mirrored(key.0, bytes, false).map(Arc::new)),
-            Plan::Mirrored => mirrored(key.0, bytes, false).map(Arc::new),
+                .or_else(|| mirrored(key.0, bytes, false, &mut charge).map(Arc::new)),
+            Plan::Mirrored => mirrored(key.0, bytes, false, &mut charge).map(Arc::new),
         };
         if candidate.is_none() && !needs_card {
             return Ok(None);
@@ -5549,6 +5561,9 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
             }
             entry.shadow = Some(copy.clone());
             drop(map);
+            if let Some(reservation) = charge {
+                reservation.commit();
+            }
             match (direct, sends) {
                 (Some(write), _) => write.finish(),
                 (_, Some((sends, piece))) => owned_upload_held(sends, piece, copy, Upload::First),
@@ -5666,7 +5681,7 @@ fn host_ram_floor_preserves_promotion_rollback_and_card_budget_fallback() {
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
-fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+fn mirrored(start: u64, len: u64, card_only: bool, charge: &mut PendingCharge) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
     let mut spilled = false;
@@ -5689,7 +5704,7 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
         card_only,
         crate::host::shadow_ram_ok(),
         make_host,
-        || card_for(size, &mut spilled),
+        || card_for(size, &mut spilled, charge),
         || {
             CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         },
@@ -5969,12 +5984,17 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         }
     };
     let caller = std::panic::Location::caller();
+    let mut charge = None;
     let (shadow, made) = loose_window(
         &LOOSE,
         &MAKING_LOOSE,
         key,
         note,
-        |start, len| make_window(start, len, address, end, caller),
+        |start, len| {
+            // The previous candidate lost its window to a new bound.
+            drop(charge.take());
+            make_window(start, len, address, end, caller, &mut charge)
+        },
         |shadow, start, len| shadow.owned == crate::regions::owned(start as usize, len as usize),
         |start, end| {
             if end - start > WINDOW {
@@ -5984,6 +6004,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         },
     )?;
     if made && !shadow.owned {
+        if let Some(reservation) = charge {
+            reservation.commit();
+        }
         crate::cardmem::placeline::note(&shadow);
     }
     Some(shadow)
@@ -5995,6 +6018,7 @@ fn make_window(
     address: u64,
     end: u64,
     caller: &'static std::panic::Location<'static>,
+    charge: &mut PendingCharge,
 ) -> Option<Arc<Shadow>> {
     // Memory the GPU owns: a window of its own in the card's memory, kept
     // for the run. Outside buffers there it shows bytes no buffer's copy
@@ -6015,7 +6039,7 @@ fn make_window(
             caller,
         );
     }
-    let shadow = Arc::new(window_mirror(start, len, false)?);
+    let shadow = Arc::new(window_mirror(start, len, false, charge)?);
     #[cfg(feature = "diagnostics")]
     if crate::bufobj::counts_miss(address as usize) {
         padded::window_made();
@@ -6126,10 +6150,10 @@ fn heap_window_buffer(start: u64, len: u64) -> Option<(ID3D12Resource, *mut u8, 
     Some((buffer, data.cast::<u8>(), Some(lines)))
 }
 
-fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+fn window_mirror(start: u64, len: u64, card_only: bool, charge: &mut PendingCharge) -> Option<Shadow> {
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
     let mut spilled = false;
-    let mapped = window_mapped_for(len, &mut spilled);
+    let mapped = window_mapped_for(len, &mut spilled, charge);
     let is_mapped = mapped.is_some();
     let (buffer, data, grid) = match mapped {
         Some((buffer, data)) => (buffer, data, None),
@@ -6163,16 +6187,17 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 /// refresh it normally; recorded lists retain the copy they bound.
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     let (start, len) = copy.span();
+    let mut charge = None;
     let replacement = if copy.window {
         if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
             return false;
         }
-        window_mirror(start, len, true)
+        window_mirror(start, len, true, &mut charge)
     } else {
         if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
             return false;
         }
-        mirrored(start, len, true)
+        mirrored(start, len, true, &mut charge)
     };
     let Some(replacement) = replacement else { return false };
     let replacement = Arc::new(replacement);
@@ -6204,6 +6229,9 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
         CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&replacement));
         old
     };
+    if let Some(reservation) = charge {
+        reservation.commit();
+    }
     old.place.promoted();
     crate::host::retire(old);
     true
