@@ -28,6 +28,11 @@ def displayed(rows):
             + "".join(f"vodka.exe,42,0x1,{app},{shown}\n" for app, shown in rows))
 
 
+def busy(rows):
+    return ("Application;ProcessID;SwapChainAddress;FrameType;MsBetweenPresents;MsGPUBusy;MsCPUBusy;DisplayedTime\n"
+            + "".join(f"vodka.exe;42;0x1;Application;{ms};{gpu};{cpu};40\n" for ms, gpu, cpu in rows))
+
+
 class BenchTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -190,6 +195,61 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(bad["display_invalid"], 1)
         self.assertIsNone(bad["metrics"]["display_missing_pct"])
         self.assertIsNone(none["metrics"]["display_missing_pct"])
+
+    def test_busy_is_neither_fps_nor_display_time(self):
+        run = compare.analyze(self.put(busy([(20, "0,0", "6,5")] * 50 + [(20, 32, 8)] * 49 + [(20, 70, 90)])))
+        m = run["metrics"]
+        self.assertEqual((m["fps"], m["p50"], m["display_fps"]), (50, 20, 25))
+        self.assertEqual((m["gpu_busy_p50"], m["gpu_busy_p99"]), (16, 32))
+        self.assertEqual((m["cpu_busy_p50"], m["cpu_busy_p99"]), (7.25, 8))
+        self.assertEqual(run["busy_invalid"], {"gpu_busy": 0, "cpu_busy": 0})
+
+    def test_busy_only_considers_valid_intervals_in_selected_stream(self):
+        csv_text = (busy([(20, 11, 6)] * 100 + [("NA", "NA", -1), (0, 1000, "bad")])
+                    + "vodka.exe;42;0x2;Application;40;31;20;40\n" * 100
+                    + "other.exe;42;0x1;Application;20;87;50;40\n" * 100)
+        path = self.put(csv_text)
+        run = compare.analyze(path, 1)
+        self.assertEqual(run["invalid"], 2)
+        self.assertEqual(run["metrics"]["gpu_busy_p50"], 11)
+        self.assertEqual(run["metrics"]["cpu_busy_p99"], 6)
+        self.assertEqual(compare.analyze(path, 2)["metrics"]["gpu_busy_p50"], 31)
+
+    def test_busy_bad_data_disables_only_one_channel(self):
+        for value in ("", "NA", "n/a", "NaN", "inf", "1e309", "1e308", "1e-500", "-1", "3%", "0x0"):
+            with self.subTest(value=value):
+                run = compare.analyze(self.put(busy([(20, 11, 6)] * 100 + [(60, value, "0.00")])))
+                m = run["metrics"]
+                self.assertEqual((m["frames"], m["ge50"], m["display_fps"]), (101, 1, 25))
+                self.assertEqual((m["gpu_busy_p50"], m["gpu_busy_p99"]), (None, None))
+                self.assertEqual((m["cpu_busy_p50"], m["cpu_busy_p99"]), (6, 6))
+                self.assertEqual(run["busy_invalid"], {"gpu_busy": 1, "cpu_busy": 0})
+
+    def test_busy_optional_fields_and_legacy_aliases(self):
+        old = compare.analyze(self.put("FrameTime,GPUBusy,CPUBusy\n" + "20,10,5\n" * 100))
+        self.assertEqual((old["metrics"]["gpu_busy_p50"], old["metrics"]["cpu_busy_p99"]), (10, 5))
+        prefer = compare.analyze(self.put("FrameTime,GPUBusy,MSGpuBusy\n" + "20,10,15\n" * 100))
+        self.assertEqual(prefer["metrics"]["gpu_busy_p50"], 15)
+        self.assertIsNone(prefer["metrics"]["cpu_busy_p99"])
+        absent = compare.analyze(self.put("FrameTime,MsGPUTime,MsGPULatency,MsCPUWait\n" + "20,10,5,4\n" * 100))
+        self.assertEqual(absent["busy_invalid"], {})
+        self.assertIsNone(absent["metrics"]["gpu_busy_p50"])
+        report = compare.summarize([old, prefer, old, absent])
+        self.assertEqual(report["paired"]["gpu_busy_p50"], {"deltas": [5, None], "median": None})
+        self.assertEqual(report["median_of_runs"]["gpu_busy_p50"], {"a": 10, "b": None, "delta": None})
+        self.assertTrue(any("MsCPUBusy" in w for w in report["warnings"]))
+        self.assertEqual(report["paired"]["fps"]["median"], 0)
+
+    def test_busy_cli_json_and_console(self):
+        a = self.put(busy([(20, 10, 7)] * 100))
+        b = self.put(busy([(20, 13, 5)] * 100), "B.csv")
+        out = self.cli(a, b)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("GPU Busy", out.stdout)
+        self.assertIn("CPU Busy", out.stdout)
+        report = json.loads(self.cli(a, b, "--json").stdout)
+        self.assertEqual(report["paired"]["gpu_busy_p50"]["median"], 3)
+        self.assertEqual(report["median_of_runs"]["cpu_busy_p99"]["delta"], -2)
 
     def test_median_of_paired_changes_can_disagree(self):
         runs = [compare.analyze(self.put(capture([1000 / fps] * (fps * 90)))) for fps in (55, 62, 60, 59, 65, 64)]

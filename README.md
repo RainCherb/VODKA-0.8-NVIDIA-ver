@@ -5,9 +5,11 @@
 - [Download the current NVIDIA ver. release](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/latest).
 - [Installation and owner release guide (Russian)](docs/release-rtx-ru.md).
 - [Changes](CHANGELOG.md). In-app checks and installs only use stable releases in this repository. A newer release needs its own increasing tag, matching executables, ZIP and SHA-256 sidecar. Installation always requires confirmation.
-- **Upgrading from v0.8.1 or v0.8.2:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
+- **Upgrading from v0.8.1, v0.8.2 or v0.8.3:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
 - **Upgrading from v0.8.0 is a one-time manual installation.** The previous launcher cannot follow the repository rename. Verify the archive and extract the full ZIP to a new folder. Run its launcher, select the adjacent core and confirm your game, data and cache paths. Keep the old folder as a fallback.
 - The first installation is manual. Use a new folder, not an existing Americas Launcher or upstream VODKA folder. The edition does not replace another installation.
+
+Version **v0.8.4** focuses on frame-time consistency without changing graphics presets. See the [Russian performance and A/B guide](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.4/docs/PERFORMANCE-084-RU.md).
 
 Version **v0.8.3** incorporates the changes through [upstream v0.7.5](https://github.com/skuza-oss/vodka/releases/tag/v0.7.5). Keep your existing shader cache. An updated driver or a different settings profile may still require pipeline preparation. See [Reflex 2 and its optional runtime](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.3/docs/frame-warp.md) before enabling it.
 
@@ -230,7 +232,7 @@ Optional environment variables for troubleshooting are listed below. Restart the
 
 | Variable | Effect |
 | --- | --- |
-| `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports. |
+| `LARP_HITCH_MS=65` | Log frames of 65 ms or longer. Set to `0` to disable these reports. |
 | `LARP_HOST_RAM_FLOOR_MB=768` | Skip new optional GPU copies when free system memory drops below 768 MiB. Off by default. Host copies may take more memory and run slower. |
 | `LARP_THIN_PRIORITY=demand` | Boost priority for blocking translator work only (the default). Use `above` for constant above-normal priority. |
 | `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |

@@ -472,14 +472,14 @@ test('approval cannot move a forward or rollback install to a changed core path'
   }
 })
 
-test('upgrading a v0.8.2 installation to v0.8.3 uses only the reviewed NVIDIA tag', async () => {
+test('upgrading a v0.8.3 installation to v0.8.4 uses only the reviewed NVIDIA tag', async () => {
   const s = fixture()
-  s.boot.appVersion = '0.8.2'
+  s.boot.appVersion = '0.8.3'
   const check = s.checkForUpdates(true)
-  const target = { ...release('0.8.3'), currentVersion: s.boot.appVersion }
+  const target = { ...release('0.8.4'), currentVersion: s.boot.appVersion }
   s.requests[0].resolve(target)
   await check
-  assert.equal(s.updateInfo.latestVersion, '0.8.3')
+  assert.equal(s.updateInfo.latestVersion, '0.8.4')
   for (const repo of ['skuza-oss/vodka', 'skuza-oss/vodka-runtimes']) {
     const other = url => url.replace('RainCherb/VODKA-0.8-NVIDIA-ver', repo)
     assert.equal(s.onUpdateChannel({
@@ -492,6 +492,6 @@ test('upgrading a v0.8.2 installation to v0.8.3 uses only the reviewed NVIDIA ta
   s.dialog.next.onclick({ detail: 1 })
   await tick()
   assert.deepEqual(s.requests.map(r => r.command), ['check_update', 'install_update'])
-  assert.deepEqual({ ...s.requests[1].args }, { larpExe: core, version: 'v0.8.3' })
+  assert.deepEqual({ ...s.requests[1].args }, { larpExe: core, version: 'v0.8.4' })
   s.requests[1].resolve({})
 })

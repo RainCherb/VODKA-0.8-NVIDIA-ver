@@ -529,6 +529,21 @@ pub(crate) fn on_disk(name: &str) -> bool {
     std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
 }
 
+/// Same ordering as on_disk: a writer publishes its index entry before
+/// forgetting its queued blob. Never hold the queue lock across an index scan.
+pub(super) fn on_disk_key(key: &[u8; 16]) -> bool {
+    let queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
+    if queued.as_ref().is_some_and(|q| queued_key(q, key)) {
+        return true;
+    }
+    drop(queued);
+    entries().is_some_and(|dir| disk_index(dir).contains(key))
+}
+
+fn queued_key(queued: &HashMap<String, Arc<[u8]>>, key: &[u8; 16]) -> bool {
+    !queued.is_empty() && super::manifest::with_hex(key, |name| queued.contains_key(name))
+}
+
 /// Keep the backing allocation alive only across the synchronous driver call.
 /// The writer still shares its immutable payload; a file includes our header.
 enum CachedBlob {
@@ -1533,6 +1548,21 @@ mod tests {
         drop(held);
         let note = stall_snapshot(&calls);
         assert!(note.contains("key-3") && !note.contains("key-4") && note.ends_with("2 more"));
+    }
+
+    #[test]
+    fn v084_binary_manifest_key_still_finds_not_yet_written_blobs() {
+        let mut queued = HashMap::new();
+        let name = "000102030405060708090a0b0c0d0e0f";
+        let key = parse_hex(name).unwrap();
+        assert!(!queued_key(&queued, &key));
+        queued.insert(name.to_owned(), Arc::from([1u8]));
+        assert!(queued_key(&queued, &key));
+        for i in 0..16 {
+            let mut other = key;
+            other[i] ^= 1;
+            assert!(!queued_key(&queued, &other));
+        }
     }
 
     #[test]

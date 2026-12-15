@@ -1332,10 +1332,36 @@ impl DynamicSlots {
         }
         let next = self.next as usize;
         let len = self.len as usize;
+        // Singles and bundles normally reserve 16 or 64 slots. Test
+        // the cursor's first candidate in one or two words while holding
+        // the allocator lock. Do not join the heap's tail to its start.
+        let mut start = next;
+        if n <= 64 && n <= len - next {
+            let w = next / 64;
+            let bit = next % 64;
+            let crosses = bit + n > 64;
+            let mask = u64::MAX >> (64 - n);
+            let mut here = self.words[w] >> bit;
+            if crosses {
+                here |= self.words[w + 1] << (64 - bit);
+            }
+            let taken = here & mask;
+            if taken == 0 {
+                self.words[w] |= mask << bit;
+                if crosses {
+                    self.words[w + 1] |= mask >> (64 - bit);
+                }
+                self.next = if next + n == len { 0 } else { (next + n) as u32 };
+                return Some(next);
+            }
+            // Every start through the last occupied bit in the candidate
+            // would cover that bit too. Keep the original cursor for wrap.
+            start += 64 - taken.leading_zeros() as usize;
+        }
         // The second search reaches `n - 1` past `next`: a run that lies
         // across `next` starts before it and is missed by the first.
         let first = self
-            .find_run_in(next, len, n)
+            .find_run_in(start, len, n)
             .or_else(|| self.find_run_in(0, (next + n - 1).min(len), n))?;
         self.set_range(first, n);
         self.next = ((first + n) % len) as u32;
@@ -5472,6 +5498,41 @@ mod tests {
         let uav = format_support(format).contains(D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
         assert!(buffer_view_ok(format, 0, 16, 0, false, 4096, false));
         assert_eq!(buffer_view_ok(format, 0, 16, 0, false, 4096, true), uav);
+    }
+
+    #[test]
+    fn v084_descriptor_batches_match_first_fit_and_leave_padding_untouched() {
+        // Compare both the selected run and all bits against a slot-by-slot
+        // model. Include partial words, occupied tails, gaps across the
+        // cursor, a reserved prefix, fallbacks and out-of-range requests.
+        for len in [2, 15, 16, 63, 64, 65, 127, 128, 131] {
+            for next in 0..len {
+                for n in [2, 3, 8, 15, 16, 17, 31, 32, 63, 64, 65] {
+                    for blocked in [None, Some(next), Some((next + n - 1) % len)] {
+                        let mut slots = DynamicSlots::new(len as u32, 1);
+                        slots.next = next as u32;
+                        let mut used = vec![false; len];
+                        used[0] = true;
+                        if let Some(i) = blocked {
+                            slots.set_range(i, 1);
+                            used[i] = true;
+                        }
+                        let expected = (next..len).chain(0..next).find(|&at| {
+                            at + n <= len && !used[at..at + n].contains(&true)
+                        });
+                        assert_eq!(slots.take(n), expected, "len={len} next={next} n={n} blocked={blocked:?}");
+                        if let Some(at) = expected {
+                            used[at..at + n].fill(true);
+                        }
+                        assert_eq!(slots.next as usize, expected.map_or(next, |at| (at + n) % len));
+                        for i in 0..slots.words.len() * 64 {
+                            let set = slots.words[i / 64] & (1u64 << (i % 64)) != 0;
+                            assert_eq!(set, i >= len || used[i]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

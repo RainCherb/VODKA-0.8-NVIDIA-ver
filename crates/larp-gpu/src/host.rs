@@ -2585,6 +2585,20 @@ fn mark_fields(dirty: &std::sync::atomic::AtomicU16, bits: u16) {
     }
 }
 
+/// Drop this submission's range owners without freeing the reusable vectors.
+/// Called before resubmission, and with the *old* mask on reset/release after
+/// the last flight lands. Once the mask is zero the next submission cannot
+/// see (and therefore cannot clear) stale entries before appending new ones.
+#[inline]
+fn clear_card_ranges<D, C>(dirty: u16, declared: &Mutex<Vec<D>>, closed: &Mutex<Vec<C>>) {
+    if dirty & DIRTY_CARD_DECLARED != 0 {
+        declared.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    if dirty & DIRTY_CARD_CLOSED != 0 {
+        closed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
@@ -12914,6 +12928,7 @@ impl HostList {
         if dirty & DIRTY_CARD_READS != 0 {
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
+        clear_card_ranges(dirty, &self.card_declared, &self.card_closed);
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
@@ -14500,12 +14515,7 @@ impl HostList {
         // submission (`crate::passrec`).
         #[cfg(feature = "diagnostics")]
         crate::passrec::submitted(self);
-        if self.has_dirty(DIRTY_CARD_DECLARED) {
-            self.card_declared.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
-        if self.has_dirty(DIRTY_CARD_CLOSED) {
-            self.card_closed.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
+        clear_card_ranges(self.dirty.load(Ordering::Relaxed), &self.card_declared, &self.card_closed);
         for step in &self.deferred().copies {
             // The profiler's zone of the step, by kind (fine zones).
             let _zone = if larp_tracy::fine() {
@@ -19365,6 +19375,46 @@ mod lazy_touch_and_submit_tests {
         for shared in [meet(&a, &b), meet(&b, &a)] {
             assert!(shared.order && shared.ranges && shared.held && shared.textures);
         }
+    }
+
+    #[test]
+    fn v084_card_ranges_do_not_survive_list_reuse() {
+        use std::sync::Arc;
+
+        let dirty = std::sync::atomic::AtomicU16::new(0);
+        let declared = Mutex::new(Vec::new());
+        let closed = Mutex::new(Vec::new());
+        for address in 0..64 {
+            // The first submission after reset sees a clean mask.
+            clear_card_ranges(dirty.load(Ordering::Relaxed), &declared, &closed);
+            let dst = Arc::new(());
+            let src = Arc::new(());
+            let owners = [Arc::downgrade(&dst), Arc::downgrade(&src)];
+            mark_fields(&dirty, DIRTY_CARD_DECLARED);
+            declared.lock().unwrap().push((dst.clone(), address, 1));
+            mark_fields(&dirty, DIRTY_CARD_CLOSED);
+            closed.lock().unwrap().push((dst, address, 1, src));
+            assert_eq!(declared.lock().unwrap().len(), 1);
+            assert_eq!(closed.lock().unwrap().len(), 1);
+            // HostList::clear after the last flight, not during submission.
+            clear_card_ranges(dirty.swap(0, Ordering::Relaxed), &declared, &closed);
+            assert!(owners.iter().all(|owner| owner.upgrade().is_none()));
+        }
+    }
+
+    #[test]
+    fn v084_card_ranges_respect_independent_dirty_bits() {
+        let declared = Mutex::new(vec![1]);
+        let closed = Mutex::new(vec![2]);
+        clear_card_ranges(DIRTY_CARD_FILLS, &declared, &closed);
+        assert_eq!(*declared.lock().unwrap(), [1]);
+        clear_card_ranges(DIRTY_CARD_DECLARED, &declared, &closed);
+        assert!(declared.lock().unwrap().is_empty());
+        assert_eq!(*closed.lock().unwrap(), [2]);
+        declared.lock().unwrap().push(3);
+        clear_card_ranges(DIRTY_CARD_CLOSED, &declared, &closed);
+        assert_eq!(*declared.lock().unwrap(), [3]);
+        assert!(closed.lock().unwrap().is_empty());
     }
 
     #[test]

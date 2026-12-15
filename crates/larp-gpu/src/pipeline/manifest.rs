@@ -69,6 +69,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_UPLOAD_HEAP_RETAIN",
     "LARP_HOST_RAM_FLOOR_MB",
     "LARP_ASYNC_RESIDENT",
+    "LARP_PAGER_YIELD",
     "LARP_MIPS_READ_POOL",
     "LARP_ADAPTIVE_MIP_LIMITS",
     "LARP_TEXTURE_ALLOC_INFO_CACHE",
@@ -419,12 +420,17 @@ pub(crate) fn mode() -> Mode {
     MANIFEST.get().map_or(Mode::Off, |loaded| loaded.mode)
 }
 
-/// The blob's name the manifest has for the title pipeline with `key`.
-pub(crate) fn expected(key: &str) -> Option<String> {
+/// The disk index stores exactly the manifest's 16-byte blob key. Copy
+/// it out before consulting either the writer queue or the disk index.
+pub(super) fn expected_key(key: &str) -> Option<[u8; 16]> {
     let loaded = MANIFEST.get()?;
     let key = hex16(key)?;
-    let name = *state(loaded).entries.get(&key)?;
-    Some(to_hex(&name))
+    state(loaded).entries.get(&key).copied()
+}
+
+/// Offline payload validation still needs a file name.
+pub(crate) fn expected(key: &str) -> Option<String> {
+    expected_key(key).map(|name| with_hex(&name, str::to_owned))
 }
 
 /// The title pipeline with `key` was made, loaded or passed over under the
@@ -435,24 +441,32 @@ pub(crate) fn expected(key: &str) -> Option<String> {
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: &str, name: Option<String>, run_own: bool) {
     let Some(loaded) = MANIFEST.get() else { return };
+    // Parsing two names takes no shared state. Don't serialize workers
+    // on that work or take the lock for malformed/absent descriptions.
+    let Some(change) = Change::parse(key, name.as_deref(), run_own) else { return };
     let mut state = state(loaded);
-    if described_into(&mut state.entries, key, name.as_deref(), run_own) {
+    if change.apply(&mut state.entries) {
         state.dirty = true;
     }
 }
 
-/// [`note`] in `entries`; whether that changed them.
-fn described_into(entries: &mut Entries, key: &str, name: Option<&str>, run_own: bool) -> bool {
-    if run_own {
-        return hex16(key).is_some_and(|key| entries.remove(&key).is_some());
-    }
-    name.is_some_and(|name| note_into(entries, key, name))
+enum Change {
+    Drop([u8; 16]),
+    Set([u8; 16], [u8; 16]),
 }
 
-/// Puts `key`'s `name` in `entries`; whether that changed them.
-fn note_into(entries: &mut Entries, key: &str, name: &str) -> bool {
-    let (Some(key), Some(name)) = (hex16(key), hex16(name)) else { return false };
-    entries.insert(key, name) != Some(name)
+impl Change {
+    fn parse(key: &str, name: Option<&str>, run_own: bool) -> Option<Self> {
+        let key = hex16(key)?;
+        Some(if run_own { Self::Drop(key) } else { Self::Set(key, hex16(name?)?) })
+    }
+
+    fn apply(self, entries: &mut Entries) -> bool {
+        match self {
+            Self::Drop(key) => entries.remove(&key).is_some(),
+            Self::Set(key, name) => entries.insert(key, name) != Some(name),
+        }
+    }
 }
 
 /// Drops the entry of the title pipeline with `key`.
@@ -664,12 +678,16 @@ fn hex16(text: &str) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
-fn to_hex(bytes: &[u8; 16]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(32), |mut text, b| {
-        let _ = write!(text, "{b:02x}");
-        text
-    })
+/// The writer queue and verify mode use lowercase text. Format only when
+/// needed, on the stack, including while probing a non-empty queue.
+pub(super) fn with_hex<T>(bytes: &[u8; 16], use_name: impl FnOnce(&str) -> T) -> T {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [0; 32];
+    for (pair, &byte) in text.chunks_exact_mut(2).zip(bytes) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 15)];
+    }
+    use_name(std::str::from_utf8(&text).expect("ASCII hex digits"))
 }
 
 /// What a blob's name follows from, beyond the title pipeline's key.
@@ -976,7 +994,7 @@ mod tests {
             "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_FIRMWARE_RUMBLE", "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_DSTORAGE_PRIORITY",
-            "LARP_SUBRENDER_WORKERS", "LARP_ADAPTIVE_MIP_LIMITS",
+            "LARP_SUBRENDER_WORKERS", "LARP_ADAPTIVE_MIP_LIMITS", "LARP_PAGER_YIELD",
             "LARP_ASYNC_COMPUTE", "LARP_HOST_RAM_FLOOR_MB", "LARP_RECORD_PRIORITY", "LARP_TEXTURE_AT_CACHE",
             "LARP_TITLE_PRIORITY_MAX", "LARP_AUDIO_LOGICAL_CAP", "LARP_AUDIO_TIMING",
             "LARP_MIXER_CADENCE", "LARP_PIPELINE_RECOVERY", "LARP_RAIN_FIX",
@@ -1017,7 +1035,7 @@ mod tests {
         for key in [
             "LARP_INPUT_SCRIPT_2", "LARP_DS_UNKNOWN", "LARP_MIP_BIAS", "LARP_SHADER_REPLACE", "LARP_DLSS_INT8",
             "LARP_MODS_DIR", "LARP_NO_MODS", "LARP_MNK",
-            "LARP_CAPTURE_UNKNOWN", "LARP_CAPTURE_WORLD_UNKNOWN", "LARP_CAPTUREX",
+            "LARP_CAPTURE_UNKNOWN", "LARP_CAPTURE_WORLD_UNKNOWN", "LARP_CAPTUREX", "LARP_PAGER_YIELD_OTHER",
             "LARP_REPLAY_UNKNOWN", "LARP_TABLE_REPLAY_UNKNOWN",
             "LARP_FSR_PATH_EXTRA",
             "LARP_MIXER_CADENCE_UNKNOWN", "LARP_PIPELINE_RECOVERY_UNKNOWN",
@@ -1328,10 +1346,24 @@ mod tests {
     }
 
     #[test]
+    fn v084_blob_names_keep_all_digits_and_their_byte_order() {
+        for first in 0..=u8::MAX {
+            let bytes = std::array::from_fn(|i| first.wrapping_add(i as u8));
+            with_hex(&bytes, |text| {
+                assert_eq!(text, format!("{:032x}", u128::from_be_bytes(bytes)));
+                assert_eq!(hex16(text), Some(bytes));
+            });
+        }
+    }
+
+    #[test]
     fn only_32_hex_digit_keys_and_names_are_kept() {
         let key = "0123456789abcdef0123456789abcdef";
         let name = "fedcba9876543210fedcba9876543210";
-        assert_eq!(hex16(key).map(|b| to_hex(&b)).as_deref(), Some(key));
+        assert_eq!(hex16(key).map(|b| with_hex(&b, str::to_owned)).as_deref(), Some(key));
+        let note_into = |entries: &mut Entries, key: &str, name: &str| {
+            Change::parse(key, Some(name), false).is_some_and(|change| change.apply(entries))
+        };
         let mut entries = Entries::new();
         assert!(note_into(&mut entries, key, name));
         assert!(!note_into(&mut entries, key, name), "the same entry is no change");
@@ -1356,6 +1388,9 @@ mod tests {
         let name = "fedcba9876543210fedcba9876543210";
         let later = "00112233445566778899aabbccddeeff";
         let mut entries = Entries::new();
+        let described_into = |entries: &mut Entries, key: &str, name: Option<&str>, run_own| {
+            Change::parse(key, name, run_own).is_some_and(|change| change.apply(entries))
+        };
         assert!(!described_into(&mut entries, key, Some(name), true));
         assert!(described_into(&mut entries, key, Some(name), false));
         assert!(!described_into(&mut entries, key, None, false));

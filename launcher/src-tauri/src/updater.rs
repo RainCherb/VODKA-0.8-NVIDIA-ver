@@ -896,7 +896,7 @@ mod tests {
     fn only_legacy_rollbacks_require_the_exact_existing_loader() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("WebView2Loader.dll");
-        for tag in ["v0.8.2", "v0.8.3", "v0.8.10", "v0.9.0"] {
+        for tag in ["v0.8.2", "v0.8.3", "v0.8.4", "v0.8.10", "v0.9.0"] {
             assert!(hold_legacy_loader(dir.path(), tag).unwrap().is_none());
         }
         for tag in ["v0.8.0", "v0.8.1"] {

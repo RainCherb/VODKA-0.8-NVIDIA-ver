@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VODKA 0.8.3: compare PresentMon per-frame CSVs. Offline; standard library only."""
+"""VODKA 0.8.4: compare PresentMon per-frame CSVs. Offline; standard library only."""
 import argparse
 import csv
 import io
@@ -12,6 +12,7 @@ from statistics import median
 
 MAX_BYTES = 64 * 1024 * 1024
 FIELDS = ("MsBetweenPresents", "FrameTime", "MsBetweenAppStart")
+BUSY = {"gpu_busy": "MsGPUBusy", "cpu_busy": "MsCPUBusy"}
 NAMES = {
     "frames": "Интервалы",
     "seconds": "Секунды",
@@ -36,14 +37,28 @@ NAMES = {
     "display_fps": "Показ: FPS",
     "display_p99": "Показ: P99, мс",
     "display_missing_pct": "Не показаны, %",
+    "gpu_busy_p50": "GPU Busy: медиана, мс",
+    "gpu_busy_p99": "GPU Busy: P99, мс",
+    "cpu_busy_p50": "CPU Busy: медиана, мс",
+    "cpu_busy_p99": "CPU Busy: P99, мс",
 }
 NUM = re.compile(r"[+]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?")
+ZERO = re.compile(r"[+]?(?:0+(?:[.,]0*)?|[.,]0+)(?:[eE][+-]?[0-9]+)?")
 TYPES = {"", "application", "unknown", "none", "na", "n/a", "not set", "notset", "0", "1"}
 
 
 def positive_ms(raw):
     value = float(raw.replace(",", ".")) if NUM.fullmatch(raw) else 0
     return value if 0 < value < math.inf and math.isfinite(1000 / value) else None
+
+
+def busy_ms(raw):
+    # A measured zero is valid, unlike a missing sample or an underflow.
+    # Bound corrupt input to the integer-ms range shared with JavaScript.
+    if ZERO.fullmatch(raw):
+        return 0.0
+    value = positive_ms(raw)
+    return value if value is not None and value < 2**53 else None
 
 
 def read_streams(path):
@@ -61,6 +76,14 @@ def read_streams(path):
     if metric is None:
         raise ValueError("Нужен покадровый CSV PresentMon с " + ", ".join(FIELDS) + ".")
     cols = {k: i for i, k in enumerate(names)}
+    # PresentMon 2.x uses GPUBusy / CPUBusy with FrameTime. Never
+    # substitute MsGPUTime, latency, or a percentage for active work.
+    busy_cols = {}
+    for key, name in BUSY.items():
+        if name.lower() in cols:
+            busy_cols[key] = name.lower()
+        elif metric == "FrameTime" and name[2:].lower() in cols:
+            busy_cols[key] = name[2:].lower()
     groups = {}
     missing = [k for k in ("application", "processid", "swapchainaddress") if k not in cols]
     for row in reader:
@@ -78,6 +101,7 @@ def read_streams(path):
         if key not in groups:
             groups[key] = {"pid": key[0], "chain": key[1], "ms": [], "breaks": set(),
                            "invalid": 0, "other": 0, "unknown_type": False,
+                           "busy": {k: [] for k in busy_cols},
                            "display": [] if "displayedtime" in cols else None,
                            "not_shown": 0, "display_invalid": 0}
         group = groups[key]
@@ -89,6 +113,9 @@ def read_streams(path):
         value = positive_ms(field(metric.lower()))
         if value is not None:
             group["ms"].append(value)
+            for channel, column in busy_cols.items():
+                if (duration := busy_ms(field(column))) is not None:
+                    group["busy"][channel].append(duration)
         else:
             group["invalid"] += 1
             group["breaks"].add(len(group["ms"]))
@@ -178,9 +205,21 @@ def analyze(path, stream=0):
                          "Отключите генерацию кадров и повторите запись.")
     metrics = stats(selected["ms"], selected["breaks"])
     metrics.update(display_stats(selected))
+    # Keep exactly the same population as the frame intervals. Missing
+    # observations during a hitch would otherwise bias the tail down.
+    busy_invalid = {}
+    for key in BUSY:
+        metrics[key + "_p50"] = metrics[key + "_p99"] = None
+        if key in selected["busy"]:
+            samples = selected["busy"][key]
+            busy_invalid[key] = len(selected["ms"]) - len(samples)
+            if not busy_invalid[key]:
+                ordered = sorted(samples)
+                metrics[key + "_p50"] = median(ordered)
+                metrics[key + "_p99"] = ordered[(len(ordered) * 99 + 99) // 100 - 1]
     return {"metric": metric, "missing": missing, "pid": selected["pid"], "chain": selected["chain"],
             "invalid": selected["invalid"], "unknown_type": selected["unknown_type"],
-            "display_invalid": selected["display_invalid"], "metrics": metrics}
+            "display_invalid": selected["display_invalid"], "busy_invalid": busy_invalid, "metrics": metrics}
 
 
 def summarize(runs):
@@ -208,6 +247,9 @@ def summarize(runs):
         warnings.append("В DisplayedTime есть некорректные значения. Для этой записи показ не оценивается.")
     if any(r["metrics"]["display_fps"] is None for r in runs):
         warnings.append("Для оценки показа нужны минимум 100 положительных значений DisplayedTime в каждой записи.")
+    for key, name in BUSY.items():
+        if any(key in r["busy_invalid"] for r in runs) and any(r["busy_invalid"].get(key) != 0 for r in runs):
+            warnings.append(f"{name}: нет столбца или есть пропуски. Для сравнения нужны данные на каждом пригодном интервале.")
     summary, paired = {}, {}
     for key in NAMES:
         a, b = ([r["metrics"][key] for r in runs[i::2]] for i in (0, 1))
@@ -258,6 +300,8 @@ def main():
     for warning in report["warnings"]:
         print("! " + warning)
     print("Δ по парам = медиана разностей Bᵢ–Aᵢ. Показ рассчитан отдельно по DisplayedTime, не по Present.")
+    if any(r["busy_invalid"] for r in runs):
+        print("Busy: время работы на кадр, не интервал кадра и не загрузка в %. CPU и GPU могут работать параллельно.")
 
 
 if __name__ == "__main__":

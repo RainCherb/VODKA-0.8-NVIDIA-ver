@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location("gate", Path(__file__).parents[1] 
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 PREFIX = b"0123456789ab"
-VERSION = (0, 8, 3)
+VERSION = (0, 8, 4)
 STAMP = PREFIX + b"-20261215052000"
 RUNTIME = b" ".join((gate.LATEWARP_BASE, gate.LATEWARP_PIN, b"nvngx_latewarp.dll"))
 INSTALLER = b"DLSSLATEWARP " + RUNTIME + b"\n"

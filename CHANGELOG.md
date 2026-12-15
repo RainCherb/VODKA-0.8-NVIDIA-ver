@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.4 - NVIDIA ver.
+
+- Fix pooled GPU command lists retaining declared and closed GPU range records across resets. Release the stale references after the last in-flight submission, keep the vectors reusable, and do not change resource residency or graphics settings.
+- Check the first candidate for short batches of dynamic descriptors directly in one or two words. Skip only starts known to intersect an occupied slot; preserve wrap order, block address, padding and retirement rules.
+- Read binary PSO cache keys directly from the warm manifest; avoid heap allocation and hex round-trips in the indexed-cache path. Parse entries before taking the manifest mutex. Changing the runtime-only pager wait policy no longer changes the manifest key. Keep all shader and PSO cache formats, validation and fallback behavior.
+- Add optional CPU/GPU Busy medians and P99 to the offline PresentMon browser and CLI analyzers. Do not mix frame intervals, display timings and active engine time; suppress incomplete Busy metrics.
+- Keep the 182 pinned replacement shaders and all default graphics settings. Update both Windows MSVC binaries and retain the independent NVIDIA update channel, package checks and rollback rules.
+- Add Windows CPU-only regression coverage for list cleanup, descriptor allocation and PSO lookup, and a [Russian performance guide](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.4/docs/PERFORMANCE-084-RU.md). CI does not validate game behavior or measure FPS on a physical RTX.
+
 ## 0.8.3 - NVIDIA ver.
 
 Based on the Windows NVIDIA edition v0.8.2, with the upstream [v0.7.4 and v0.7.5 delta](https://github.com/skuza-oss/vodka/compare/v0.7.3...v0.7.5) from `926b76c`. The app still updates only through RainCherb's NVIDIA release channel. The upstream sponsor configuration was not copied.

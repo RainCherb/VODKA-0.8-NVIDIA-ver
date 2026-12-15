@@ -6,7 +6,7 @@ import json
 import random
 import tempfile
 from playwright.sync_api import sync_playwright
-from test_compare import capture, displayed
+from test_compare import busy, capture, displayed
 import compare
 
 HERE = Path(__file__).resolve().parent
@@ -95,6 +95,25 @@ def check(chromium, tmp):
             tmpfile = write("discontinuity", raw)
             approx(compare.analyze(tmpfile), page.evaluate("(txt)=>analyze(parse(txt), 0)", raw))
         print("OK: bad row splits clusters; no fabricated display estimates")
+        x = write("activity-A", busy([(20, "12,5", "1.5e1")] * 100 + [("NA", "NA", -1)]))
+        y = write("activity-B", busy([(20, 10, 4)] * 100 + [(55, "0.00", "NA")]))
+        page.set_input_files("#a", x)
+        page.set_input_files("#b", y)
+        page.locator("#warn").filter(has_text="MsCPUBusy").wait_for()
+        reference = compare.summarize([compare.analyze(x), compare.analyze(y)])
+        approx(reference, page.evaluate("report"))
+        row = page.locator("#metrics tr").filter(has_text="GPU Busy: медиана")
+        assert "-2,5" in row.inner_text()
+        assert row.locator(".good, .bad").count() == 0
+        assert "н/д" in page.locator("#metrics tr").filter(has_text="CPU Busy: P99").inner_text()
+        with page.expect_download() as grab:
+            page.locator("#save").click()
+        approx(reference, json.loads(grab.value.path().read_bytes()))
+        for raw in ["FrameTime,GPUBusy,CPUBusy\n" + "50,22,10\n" * 101,
+                    busy([(20, bad, "1e-500") for bad in ("1e309", "NA", "", "inf", "2%", -2)] * 20)]:
+            tmpfile = write("busy", raw)
+            approx(compare.analyze(tmpfile), page.evaluate("(txt)=>analyze(parse(txt), 0)", raw))
+        print("OK: independent CPU/GPU busy metrics, invalid data, 2.x and JSON parity")
         rng = random.Random(4200)
         for n in (100, 101, 991, 999, 1000, 1001, 2000, 3017, 9191):
             values = [rng.triangular(3, 150, 8) for _ in range(n)]
