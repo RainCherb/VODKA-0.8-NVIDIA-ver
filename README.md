@@ -44,7 +44,7 @@ Keep `vodka-launcher.exe` beside `vodka.exe`. Start on **Play**, choose your gam
 
 To watch the opening videos, turn off **Settings → Game & Paths → Skip Intro Movies** before starting the game.
 
-**Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from v0.4.15 onward, then confirm **Install and restart**. This changes the VODKA launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release.
+**Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from this channel, tagged v0.8.0 or later, then confirm **Install and restart**. This changes the VODKA launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release.
 
 ### First-person camera
 
@@ -52,7 +52,7 @@ First-person FOV requires the supported 1.0.2.1 game executable. Open **Settings
 
 ### Linux launcher
 
-Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `vodka-linux-x86_64.tar.gz` on a Linux filesystem and run `./vodka-launcher` inside the extracted `vodka` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.
+NVIDIA ver. release packages are for Windows x64 only. The inherited [Linux guide](linux/README.md) is kept as an upstream reference, not as release or update instructions for NVIDIA ver.
 
 ### Command line
 
