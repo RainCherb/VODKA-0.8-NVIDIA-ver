@@ -914,16 +914,16 @@ mod sampler {
     /// Formats 1–2 compact Reflex 2 Frame Warp rows guaranteed to fit in [`COLUMNS`] (30).
     fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
         let mut out = Vec::with_capacity(2);
-        if fw.missing_dll {
-            out.push(("frame warp", "no latewarp DLL".into(), Tone::Fixed));
+        if let Some(issue) = fw.issue {
+            out.push(("frame warp", issue.compact().into(), Tone::Fixed));
             return out;
         }
         if !fw.trusted {
             out.push(("frame warp", "calibrating".into(), Tone::Dim));
             return out;
         }
-        if fw.backend == 0 && fw.warped_frames == 0 {
-            out.push(("frame warp", "Reflex 2 ready".into(), Tone::Dim));
+        if fw.backend == 0 || fw.warped_frames == 0 {
+            out.push(("frame warp", "idle".into(), Tone::Dim));
             return out;
         }
         out.push(("frame warp", "Reflex 2".into(), Tone::Rgb(super::super::ok_rgb())));
@@ -1052,7 +1052,7 @@ mod sampler {
             let cases = [
                 OverlayStats {
                     backend: 0,
-                    missing_dll: true,
+                    issue: Some(crate::framewarp::Issue::Missing),
                     trusted: false,
                     gpu_us: 0,
                     age_ms: 0.0,
@@ -1061,7 +1061,7 @@ mod sampler {
                 },
                 OverlayStats {
                     backend: 0,
-                    missing_dll: false,
+                    issue: None,
                     trusted: false,
                     gpu_us: 0,
                     age_ms: 0.0,
@@ -1070,7 +1070,7 @@ mod sampler {
                 },
                 OverlayStats {
                     backend: 1,
-                    missing_dll: false,
+                    issue: None,
                     trusted: true,
                     gpu_us: 120,
                     age_ms: 21.6,

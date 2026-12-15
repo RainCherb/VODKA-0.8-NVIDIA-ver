@@ -1,7 +1,7 @@
 import { segmentedTitleControls, titleSwitchOff } from './controls'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
-import { el, formatChoiceLabel, frameGenerationOptions, settingValue } from './render'
+import { el, formatChoiceLabel, frameGenerationOptions, frameWarpOptions, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
 import { type LinuxOptions, type Paths, type Values } from './types'
@@ -133,6 +133,10 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
 
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
   if (state.config?.linux && Object.hasOwn(state.config.linux.pins, key)) return
+  // Recheck hardware and the current FG selection after a keyboard/pointer
+  // event. Reset and Off are allowed even after changing adapters.
+  if (key === 'frame_warp' && nextValue !== 'default'
+    && !frameWarpOptions().some(opt => opt.value === nextValue && !opt.disabled)) return
   state.settingsRequest++ // Invalidate older reads and writes even while this edit is debounced.
   if (nextValue === 'default') delete state.values[key]
   else state.values[key] = nextValue

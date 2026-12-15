@@ -687,6 +687,8 @@ fn main() {
     ));
     std::hint::black_box(BUILD_ID);
     std::hint::black_box(RELEASE_CHANNEL);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    std::hint::black_box("VODKA-TARGET:x86_64-pc-windows-msvc;");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

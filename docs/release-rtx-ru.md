@@ -10,10 +10,10 @@
 
 Первый выпуск: номер в коде `0.8.0`, тег `v0.8.0`, публичное название **VODKA 0.8 - NVIDIA ver.** Не используйте в теге пробелы, суффикс NVIDIA или сокращение `v0.8`. Если уже опубликованный архив надо исправить, выпустите **новую** версию. Не перезаписывайте старый тег.
 
-Только при подготовке следующего выпуска, например v0.8.2, из корня репозитория:
+Только при подготовке следующего выпуска, например v0.8.3, из корня репозитория:
 
 ```powershell
-python scripts/bump-nvidia-version.py 0.8.2
+python scripts/bump-nvidia-version.py 0.8.3
 git diff
 ```
 
@@ -23,13 +23,16 @@ git diff
 
 ## 2. Соберите и проверьте пакет
 
-Windows x64, PowerShell 7, Git, Rustup, MSVC с C++ x64 и Windows SDK, DXC, Python 3.11+, Node.js 24 и pnpm 11.21.0. Для проверки интерфейса нужен WebView2. В примере показан тег `v0.8.1`. Если номер изменён, укажите тег своей сборки.
+[Windows MSVC workflow](../.github/workflows/nvidia-windows.yml) собирает артефакт из выбранного коммита на Windows x64 и не публикует релиз. Для выпуска используйте проверенный архив с нужным хешем коммита, а не пакет GNU/MinGW.
+
+Windows x64, PowerShell 7, Git, Rustup, MSVC с C++ x64 и Windows SDK, DXC, Python 3.11+, Node.js 24 и pnpm 11.21.0. Для проверки интерфейса нужен WebView2. Тег сборки берётся из согласованных версий ядра и лаунчера. Для ресурса версии ядра требуется компилятор ресурсов Windows SDK (`rc.exe`), в сборке GNU — `windres`. Переменная `RC` может задавать путь к компилятору для выбранного инструментария.
 
 Для неизменённых шейдеров понадобится локальный исходный архив `vodka-win64.zip` версии `v0.7.3` от skuza. Храните его **вне** репозитория. Утилита проверяет хеш архива, исходники и отпечаток 182 файлов шейдеров. Исполняемые файлы из него не используются. Это входные данные сборки, не источник обновления программы.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.8.1'
+$tag = python scripts/bump-nvidia-version.py
+if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw 'Проверьте номер версии' }
 $repo = 'RainCherb/VODKA-0.8-NVIDIA-ver'
 $sourceZip = 'D:\BuildInputs\v0.7.3\vodka-win64.zip'
 $staged = Join-Path $env:TEMP ("vodka-shaders-" + [guid]::NewGuid())
@@ -43,6 +46,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Ошибка проверки шейдеров
 .\scripts\build-release.ps1 -SkipInstaller -ShaderOutputDir $staged -NvidiaPortable
 .\dist\vodka-win64\vodka.exe --version
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось запустить ядро' }
+foreach ($name in 'vodka.exe', 'vodka-launcher.exe') {
+    $info = (Get-Item -LiteralPath (Join-Path 'dist/vodka-win64' $name)).VersionInfo
+    $version = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
+    if ($version -ne ($tag.Substring(1) + '.0')) { throw "Версия $name не соответствует $tag" }
+}
 $env:VODKA_SHADER_REPLACE_DIR = Join-Path $PWD 'dist\vodka-win64\shader-replace'
 .\scripts\check.ps1 -Scope Runtime
 python scripts/check-nvidia-release.py --repo $repo --tag $tag --dist dist

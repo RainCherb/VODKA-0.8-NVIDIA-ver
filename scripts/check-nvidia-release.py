@@ -63,12 +63,113 @@ def repository(name, tag):
     return head[:12].encode(), parts
 
 
-def executable(data, subsystem, prefix):
+class WinImage:
+    """Bounded PE32+ reads. Never load a candidate EXE or invoke its entry point."""
+
+    def __init__(self, data, at):
+        self.data = data
+        optional = at + 24
+        flags = self.uint(at + 22, 2)
+        require(at >= 64 and flags & 0x2002 == 2, "Expected executable, not DLL")
+        count = self.uint(at + 6, 2)
+        size = self.uint(at + 20, 2)
+        require(0 < count <= 96 and size >= 136 and self.uint(optional + 108) >= 3,
+                "Invalid PE sections or data directories")
+        self.base = self.uint(optional + 24, 8)
+        self.directories = optional + 112
+        self.sections = [struct.unpack_from("<IIII", data, optional + size + 40 * i + 8)
+                         for i in range(count)]
+        self.offset(self.uint(optional + 16), 1)  # AddressOfEntryPoint
+
+    def uint(self, at, size=4):
+        require(0 <= at and at + size <= len(self.data), "Truncated PE structure")
+        return int.from_bytes(self.data[at:at+size], "little")
+
+    def offset(self, rva, size):
+        for _, va, raw_size, file_offset in self.sections:
+            delta = rva - va
+            if (rva > 0 and 0 <= delta and delta + size <= raw_size
+                    and file_offset + delta + size <= len(self.data)):
+                return file_offset + delta
+        raise ValueError("PE address outside file-backed sections")
+
+    def version(self, fixed):
+        # IMAGE_DIRECTORY_ENTRY_RESOURCE -> RT_VERSION -> id -> language.
+        # A stray string or another language with an old version is not a pass.
+        root, length = struct.unpack_from("<II", self.data, self.directories + 16)
+        start = self.offset(root, length)
+
+        def at(pos, n):
+            require(pos + n <= length, "Truncated PE resource directory")
+            return start + pos
+
+        def children(pos):
+            table = at(pos, 16)
+            count = self.uint(table + 12, 2) + self.uint(table + 14, 2)
+            require(count <= 4096, "Unexpected PE resource count")
+            return [struct.unpack_from("<II", self.data, at(pos + 16 + i * 8, 8))
+                    for i in range(count)]
+
+        def folder(offset):
+            require(offset & 0x80000000, "Invalid PE version resource directory")
+            return children(offset & 0x7fffffff)
+
+        roots = [offset for kind, offset in children(0) if kind == 16]
+        require(len(roots) == 1, "Missing or ambiguous RT_VERSION")
+        ids = folder(roots[0])
+        require(len(ids) == 1, "Missing or ambiguous version ID")
+        langs = folder(ids[0][1])
+        require(langs, "Missing version language")
+        for _, leaf in langs:
+            rva, size = struct.unpack_from("<II", self.data, at(leaf, 16))
+            block = self.offset(rva, size)
+            require(92 <= self.uint(block, 2) <= size and self.uint(block + 2, 2) == 52
+                    and self.data.startswith(fixed, block + 6), "File/product version mismatch")
+
+    def agility(self):
+        # The D3D12 loader needs two real, non-forwarded data exports.
+        rva, size = struct.unpack_from("<II", self.data, self.directories)
+        table = self.offset(rva, 40)
+        funcs, names, address, strings, indexes = struct.unpack_from("<5I", self.data, table + 20)
+        require(2 <= names <= funcs <= 65536, "Missing Agility SDK exports")
+        exports = {}
+        for i in range(names):
+            name = self.offset(self.uint(self.offset(strings + i * 4, 4)), 1)
+            key = self.data[name:name+32].split(b"\0", 1)[0]
+            if key not in (b"D3D12SDKPath", b"D3D12SDKVersion"):
+                continue
+            index = self.uint(self.offset(indexes + i * 2, 2), 2)
+            require(index < funcs and key not in exports, "Invalid Agility export")
+            ptr = self.uint(self.offset(address + index * 4, 4))
+            require(not (rva <= ptr < rva + size), "Forwarded Agility export")
+            exports[key] = self.offset(ptr, 8 if key == b"D3D12SDKPath" else 4)
+        require(len(exports) == 2, "Missing Agility SDK exports")
+        require(self.uint(exports[b"D3D12SDKVersion"]) == 620, "Wrong D3D12SDKVersion")
+        path = self.uint(exports[b"D3D12SDKPath"], 8) - self.base
+        expected = b".\\D3D12\\\0"
+        require(self.data.startswith(expected, self.offset(path, len(expected))), "Wrong D3D12SDKPath")
+
+
+def executable(data, subsystem, prefix, parts):
     require(data[:2] == b"MZ" and len(data) >= 512, "Not a PE file")
     at, = struct.unpack_from("<I", data, 60)
     require(data[at:at+6] == b"PE\0\0\x64\x86" and data[at+24:at+26] == b"\x0b\x02"
             and struct.unpack_from("<H", data, at+92)[0] == subsystem, "Invalid PE32+ target")
     role = b"runner" if subsystem == 3 else b"launcher"
+    image = WinImage(data, at)
+    major, minor, patch = parts
+    ms, ls = major << 16 | minor, patch << 16
+    fixed = "VS_VERSION_INFO\0\0".encode("utf-16le") + struct.pack("<6I", 0xfeef04bd, 0x10000, ms, ls, ms, ls)
+    if parts >= (0, 8, 2):
+        # Compiled-in cfg marker, not a signature or proof of compiler optimizations.
+        require(b"VODKA-TARGET:x86_64-pc-windows-msvc;" in data, "Expected native MSVC build")
+    if subsystem == 2 or parts >= (0, 8, 2):
+        image.version(fixed)
+    if subsystem == 3:
+        if parts >= (0, 8, 2):
+            require(b"VODKA-CPU:x86-64-v3;" in data, "Missing x86-64-v3 runtime marker")
+        image.agility()
+        require(".".join(map(str, parts)).encode() in data, "Runtime version missing")
     require(MARKER + b"VODKA-ROLE:" + role + b";" in data, "Wrong release channel")
     require(set(re.findall(rb"VODKA-ROLE:([a-z]+);", data)) == {role}, "Wrong executable role")
     ids = set(re.findall(rb"VODKA-BUILD-ID:([a-z0-9-]+);", data))
@@ -95,9 +196,10 @@ def check(dist, prefix, parts):
         require(sum(m.file_size for m in info) <= LIMIT, "ZIP expands beyond the update limit")
         for item in info:
             name = item.filename
-            require(re.fullmatch(r"[a-zA-Z0-9._/-]+", name)
+            require(item.orig_filename == name and not item.flag_bits & 1
+                    and re.fullmatch(r"[a-zA-Z0-9._/-]+", name)
                     and all(part and not part.endswith(".") for part in name.split("/"))
-                    and not stat.S_ISLNK(item.external_attr >> 16)
+                    and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                     and item.file_size <= 128 << 20 and item.compress_type in (0, 8), "Unexpected ZIP entry")
         required = {"vodka.exe", "vodka-launcher.exe", "LICENSE",
                     "README.md", "CHANGELOG.md", SUMS, "vodka-portable.txt", "Verify-Portable.ps1",
@@ -111,6 +213,9 @@ def check(dist, prefix, parts):
                     "VI-Ultrawide-CREDITS", "WebView2-LICENSE", "libdeflate-COPYING")}
         require(required <= names and not z.read("vodka-portable.txt"), "Incomplete portable ZIP")
         require(all(n in allowed or n.startswith("shader-replace/") for n in names), "Unexpected bundled file")
+        if parts >= (0, 8, 2):
+            require(not names.intersection({"docs/BUILD-GNU.txt", "WebView2Loader.dll"}),
+                    "Stale GNU bootstrap in native MSVC package")
         hashes = {n: hashlib.sha256(z.read(n)).hexdigest() for n in names - {SUMS}}
         if "WebView2Loader.dll" in names:
             require(hashes["WebView2Loader.dll"] == "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5",
@@ -124,13 +229,8 @@ def check(dist, prefix, parts):
                          (ROOT / "launcher/src-tauri/src/pcsetup.rs").read_text(encoding="utf-8"))
         require(pin == [pack.hexdigest()], "Shader pack mismatch")
         core, launcher = z.read("vodka.exe"), z.read("vodka-launcher.exe")
-        stamp = executable(core, 3, prefix)
-        require(executable(launcher, 2, prefix) == stamp, "Launcher and core do not match")
-        major, minor, patch = parts
-        ms, ls = major << 16 | minor, patch << 16
-        fixed = "VS_VERSION_INFO\0\0".encode("utf-16le") + struct.pack("<6I", 0xfeef04bd, 0x10000, ms, ls, ms, ls)
-        require(fixed in launcher, "Launcher version does not match the tag")
-        require(".".join(map(str, parts)).encode() in core, "Runtime version missing")
+        stamp = executable(core, 3, prefix, parts)
+        require(executable(launcher, 2, prefix, parts) == stamp, "Launcher and core do not match")
         print(f"PASS {REPO} {stamp.decode()}, {len(info)} files, SHA-256 {outer}")
 
 

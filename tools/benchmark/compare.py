@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VODKA 0.8.1: compare PresentMon per-frame CSVs. Offline; standard library only."""
+"""VODKA 0.8.2: compare PresentMon per-frame CSVs. Offline; standard library only."""
 import argparse
 import csv
 import io

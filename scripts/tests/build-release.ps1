@@ -110,6 +110,13 @@ try {
     Set-FixtureFile 'dist/vodka-win64/README.md' 'old folder'
     $setup = Join-Path $fixture 'dist\VODKA-Setup.exe'
     $zip = Join-Path $fixture 'dist\vodka-win64.zip'
+    # Matching IDs alone cannot prove a native MSVC release profile.
+    try {
+        & $packager -TargetDir $target -SkipBuild -SkipInstaller -NvidiaPortable
+        throw 'Existing executables were accepted as a fresh MSVC candidate.'
+    } catch {
+        if ($_.Exception.Message -notmatch 'fresh, clean Windows-only build') { throw }
+    }
     # A missing installer tool must be diagnosed before checking an absent
     # binary, even in a checkout whose name contains wildcard characters.
     $oldNsis = $env:MAKENSIS

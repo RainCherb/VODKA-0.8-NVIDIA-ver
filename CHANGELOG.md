@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.2 - NVIDIA ver.
+
+- Report the same patch version in the launcher, the command-line runtime and the Windows file properties of both executables. Keep the existing NVIDIA release channel and paired-build checks.
+- Build both portable Windows executables on native Windows x64 with MSVC. Explicitly build the runtime with `x86-64-v3`, opt-level 3, Fat LTO and one code generation unit, as in upstream v0.7.3. Keep the launcher at the baseline x86-64 target so it can still display compatibility warnings.
+- Gate packaging on a matching runner and launcher from the same commit, both MSVC PE32+ binaries with matching Windows version resources. Verify the Agility exports, SHA-256 manifests, and pinned 182-file shader payload. Do not copy upstream EXEs or distribute the GNU bootstrap.
+- Expose **Reflex 2 Frame Warp (experimental)** in the launcher and in the in-game F10 Picture menu. Keep the default Off and preserve manual settings and the separate NVIDIA Reflex Low Latency choice.
+- Require a trusted local NVIDIA-signed Latewarp runtime; keep the validated file pinned for use. Do not bundle or download a third-party loader. Fall back to normal presentation on unavailable platforms, unsupported combinations, or NGX failures. Show unavailable, waiting, idle and recent evaluation separately.
+- Separate direct Frame Warp from optional experimental DLSS Frame Generation input warp. The latter does not warp every generated frame, turn on frame generation or bypass GPU limits. FSR and XeSS generation are not supported with Frame Warp.
+- Reject an in-place rollback to GNU-based v0.8.0/v0.8.1 unless the original WebView2 loader is already present and matches its known checksum. A fresh MSVC installation can use an older full ZIP in a separate folder.
+- Add a checksum and Windows CLI smoke workflow, release-gate tests, and launcher settings regression tests. No changes to the replacement shader pack or default graphics quality.
+
 ## 0.8.1 - NVIDIA ver.
 
 - Restore release checks after the rename to RainCherb/VODKA-0.8-NVIDIA-ver. Verify repository ID, public name, owner and canonical asset URLs for each check, rollback list and installation. Keep the original internal channel and build-pair checks.

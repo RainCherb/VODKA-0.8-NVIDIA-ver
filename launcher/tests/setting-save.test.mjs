@@ -8,7 +8,7 @@ import { vendor } from '../src/runtimePlan.ts'
 
 // Evaluate the real launcher handlers without booting Tauri (same pattern as rollback.test.mjs).
 const names = [
-  'saveTitleSetting', 'formatChoiceLabel', 'settingValue', 'frameGenerationOptions', 'isNvidiaGpu', 'isIntelGpu',
+  'saveTitleSetting', 'formatChoiceLabel', 'settingValue', 'frameGenerationOptions', 'frameWarpOptions', 'isNvidiaGpu', 'isIntelGpu',
   'runRuntimeAction', 'isBusyProcess', 'displayChoice', 'isTitleModified', 'neuralRuntimeId', 'neuralRuntimeNote',
   'generatorSelect', 'detectHardware', 'compactGpuName', 'getFieldDimState', 'presetOverrides', 'renderQuickGraphicsInner', 'renderTitleSettingRow', 'refreshSettings',
 ]
@@ -329,5 +329,50 @@ test('DLSS NR does not suggest packages without current Windows runtime and adap
     change(app)
     assert.doesNotMatch(draw(), /data-runtime=/)
     assert.match(draw(), /can-disable/)
+  }
+})
+
+test('Frame Warp is opt-in, independent from Reflex and requires an explicit DLSS FG experiment', () => {
+  const app = launcher({ ...nvidia, gpu: 'NVIDIA GeForce RTX 3060' }, { reflex: 'boost' })
+  app.boot = { platform: { runnerChoices: [] } }
+  const enabled = () => Array.from(app.frameWarpOptions().filter(opt => !opt.disabled), opt => opt.value)
+  assert.deepEqual(enabled(), ['off'], 'no opt-in while hardware detection is pending')
+  app.hardwarePending = false
+  assert.ok(app.frameWarpOptions()[0].matches.includes(app.settingValue('frame_warp')))
+  assert.deepEqual(enabled(), ['off', 'on'])
+  app.saveTitleSetting('frame_warp', 'with_fg')
+  assert.equal(app.batch, undefined)
+  app.saveTitleSetting('frame_warp', 'on')
+  assert.deepEqual(app.batch, { frame_warp: 'on' })
+  app.values.frame_generation = '2x'
+  for (const generator of ['default', 'dlss']) {
+    app.values.frame_generator = generator
+    assert.deepEqual(enabled(), ['off', 'with_fg'])
+    app.saveTitleSetting('frame_warp', 'with_fg')
+    assert.deepEqual(app.batch, { frame_warp: 'with_fg' })
+    assert.equal(app.values.reflex, 'boost')
+    assert.equal(app.values.frame_generation, '2x')
+    assert.equal(app.values.frame_generator, generator)
+  }
+  for (const generator of ['fsr', 'xess']) {
+    app.values.frame_generator = generator
+    assert.deepEqual(enabled(), ['off'])
+    assert.equal(app.settingValue('frame_warp'), 'with_fg', 'preserve a stale preference until the user resets it')
+  }
+})
+
+test('Frame Warp cannot be enabled on unsupported hardware, but stale choices can always be disabled', () => {
+  for (const [hardware, linux] of [[undefined], [amd], [intel], [{ ...nvidia, gpu: 'GeForce GTX 1080' }],
+    [{ ...nvidia, gpu: 'RTX 5060' }, true]]) {
+    const app = launcher(hardware, { frame_warp: 'with_fg', reflex: 'off' })
+    app.boot = { platform: { runnerChoices: linux ? ['wine'] : [] } }
+    app.hardwarePending = false
+    for (const value of ['on', 'with_fg', 'bogus']) app.saveTitleSetting('frame_warp', value)
+    assert.equal(app.batch, undefined)
+    app.saveTitleSetting('frame_warp', 'off')
+    assert.deepEqual(app.batch, { frame_warp: 'off' })
+    app.saveTitleSetting('frame_warp', 'default')
+    assert.deepEqual(app.batch, { frame_warp: 'default' })
+    assert.equal(app.values.reflex, 'off')
   }
 })

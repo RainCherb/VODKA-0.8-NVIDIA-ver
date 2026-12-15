@@ -812,6 +812,33 @@ impl UpdateTarget<'_> {
     }
 }
 
+// Both GNU launchers import this DLL at process startup. A clean MSVC install
+// has no reason to carry it, and bootstrap DLLs are never updater-managed.
+fn hold_legacy_loader(root: &Path, tag: &str) -> Result<Option<File>> {
+    if !matches!(tag, "v0.8.0" | "v0.8.1") {
+        return Ok(None);
+    }
+    const SIZE: u64 = 160_880;
+    const SHA256: &str = "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5";
+    const HELP: &str = "Rollback requires the original WebView2Loader.dll. Extract the complete older release ZIP into a new folder instead.";
+    let path = root.join("WebView2Loader.dll");
+    let meta = fs::symlink_metadata(&path).context(HELP)?;
+    ensure!(meta.is_file() && !install::linked(&meta) && meta.len() == SIZE, HELP);
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow loading but not replacing the checked DLL until restart.
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let file = options.open(path).context(HELP)?;
+    let mut digest = Sha256::new();
+    let read = std::io::copy(&mut (&file).take(SIZE + 1), &mut digest).context(HELP)?;
+    ensure!(read == SIZE && format!("{:x}", digest.finalize()) == SHA256, HELP);
+    Ok(Some(file))
+}
+
 /// Resolve the selected tag again on the pinned NVIDIA channel.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &str) -> Result<UpdateInfo> {
     // Never use /latest here: it can change while the confirmation dialog is open.
@@ -825,6 +852,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
         rollback: !info.update_available,
     };
     let install_dir = target.standalone_root()?;
+    let _legacy_loader = hold_legacy_loader(&install_dir, tag)?;
 
     let client = http_client(Duration::from_secs(300))?;
     let temp = download_verified_zip(app, &client, &info, &install_dir)?;
@@ -864,6 +892,26 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_legacy_rollbacks_require_the_exact_existing_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("WebView2Loader.dll");
+        for tag in ["v0.8.2", "v0.8.10", "v0.9.0"] {
+            assert!(hold_legacy_loader(dir.path(), tag).unwrap().is_none());
+        }
+        for tag in ["v0.8.0", "v0.8.1"] {
+            let error = hold_legacy_loader(dir.path(), tag).unwrap_err();
+            assert!(error.to_string().contains("WebView2Loader.dll"));
+            assert!(!path.exists());
+        }
+        let wrong = vec![0u8; 160_880];
+        fs::write(&path, &wrong).unwrap();
+        for tag in ["v0.8.0", "v0.8.1"] {
+            assert!(hold_legacy_loader(dir.path(), tag).is_err());
+        }
+        assert_eq!(fs::read(path).unwrap(), wrong);
+    }
+
     #[test]
     fn cleanup_leaves_unrelated_backups_and_runners_untouched() {
         let folder = tempfile::tempdir().unwrap();

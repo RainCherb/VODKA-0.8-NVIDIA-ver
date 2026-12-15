@@ -21,7 +21,8 @@ of this script.
 Builds only portable packages and removes any previous installer from dist.
 .PARAMETER NvidiaPortable
 Create RainCherb/VODKA-0.8-NVIDIA-ver portable release assets with an internal manifest
-and run the offline release gate. Requires Python 3.11+ and -SkipInstaller.
+and run the offline release gate. Requires a fresh Windows x64 MSVC build,
+Python 3.11+ and -SkipInstaller. Never repack a different toolchain's EXEs.
 Only the ZIP contains the distribution extras; use it, not the staging tree.
 .PARAMETER WithLinux
 Also package vodka-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
@@ -236,8 +237,18 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
 }
 
 if ($NvidiaPortable) {
-    if (-not $SkipInstaller -or $WithLinux -or $AllowDirty) {
-        throw 'Use -NvidiaPortable with -SkipInstaller and a clean Windows-only release.'
+    if (-not $SkipInstaller -or $WithLinux -or $AllowDirty -or $SkipBuild) {
+        throw 'Use -NvidiaPortable with -SkipInstaller and a fresh, clean Windows-only build.'
+    }
+    # Keep target selection explicit for *both* binaries. In particular, a
+    # Cargo default target from another project must not supply the launcher.
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitProcess) {
+        throw 'Build NVIDIA portable assets using native x64 Windows PowerShell.'
+    }
+    $rustc = (Get-Command rustc -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $toolchain = @(& $rustc -vV)
+    if ($LASTEXITCODE -ne 0 -or $toolchain -cnotcontains "host: $targetTriple") {
+        throw "Expected rustc host $targetTriple. Check the Rustup override."
     }
     $python = Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1
     & $python.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 11))'
@@ -277,7 +288,11 @@ if ($WithLinux) {
 }
 
 $exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
-$launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+$launcherExe = if ($NvidiaPortable) {
+    Join-Path $launcherTargetDir "$targetTriple\release\larp-launcher.exe"
+} else {
+    Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+}
 
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
@@ -325,26 +340,48 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
 
-    # vodka.exe: fat LTO and one codegen unit, as the published builds are.
-    Invoke-Build $repo @{
+    # Use the real Cargo executable, not an interactive shell alias. Pin the
+    # release profile even if the build machine also builds diagnostics.
+    $cargo = (Get-Command cargo -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $coreEnvironment = @{
         DXC = $dxc
         RUSTFLAGS = '-C target-cpu=x86-64-v3'
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+        CARGO_PROFILE_RELEASE_OPT_LEVEL = '3'
+        CARGO_INCREMENTAL = '0'
         VODKA_BUILD_ID = $buildId
         VODKA_SOURCE_COMMIT = $commit
-    } { cargo build --release --locked -p larp --target $targetTriple }
+    }
 
-    # Embed the web UI built above.
-    Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
+    # Only the runtime targets x86-64-v3. The baseline launcher must still
+    # run on older CPUs so it can display the compatibility warning.
+    $launcherEnvironment = @{
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         VODKA_BUILD_ID = $buildId
         VODKA_SOURCE_COMMIT = $commit
-    } { cargo build --release --locked }
+    }
+    $launcherArgs = @('build', '--release', '--locked')
+    if ($NvidiaPortable) {
+        $launcherArgs += @('--target', $targetTriple)
+        $launcherEnvironment.RUSTFLAGS = '-C target-cpu=x86-64'
+        foreach ($vars in @($coreEnvironment, $launcherEnvironment)) {
+            $vars.RUSTC = $rustc
+            $vars.RUSTC_WRAPPER = $null
+            $vars.RUSTC_WORKSPACE_WRAPPER = $null
+            $vars.CARGO_BUILD_TARGET = $null
+            $vars.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $null
+        }
+        Write-Host "NVIDIA candidate: $targetTriple, core x86-64-v3 / opt=3 / fat LTO / CGU=1, launcher x86-64."
+    }
+    Invoke-Build $repo $coreEnvironment {
+        & $cargo build --release --locked -p larp --target $targetTriple
+    }
+    Invoke-Build (Join-Path $launcherDir 'src-tauri') $launcherEnvironment { & $cargo @launcherArgs }
 }
 
 Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId

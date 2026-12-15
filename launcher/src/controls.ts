@@ -506,6 +506,7 @@ export const upscalingTabFields: string[] = [
   'frame_generator',
   'useMfgUnlocker',
   'reflex',
+  'frame_warp',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -552,6 +553,7 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Reduces the delay between input and what you see.',
+  frame_warp: 'Windows RTX. The game checks support and the NVIDIA signature on nvngx_latewarp.dll. Reflex On recommended. Use On without generation. With DLSS FG is experimental and may cause artifacts.',
   texture_detail: 'Lower this if you run out of video memory.',
   motion_blur: '',
   depth_of_field: 'Blurs objects outside the focus area.',
@@ -639,6 +641,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'off', label: 'Off' },
     { value: 'on', label: 'On' },
     { value: 'boost', label: 'Boost' },
+  ],
+  frame_warp: [
+    { value: 'off', label: 'Off', matches: ['default', 'off'] },
+    { value: 'on', label: 'On' },
+    { value: 'with_fg', label: 'With DLSS FG' },
   ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },

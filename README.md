@@ -5,6 +5,7 @@
 - [Download the current NVIDIA ver. release](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/latest).
 - [Installation and owner release guide (Russian)](docs/release-rtx-ru.md).
 - [Changes](CHANGELOG.md). In-app checks and installs only use stable releases in this repository. A newer release needs its own increasing tag, matching executables, ZIP and SHA-256 sidecar. Installation always requires confirmation.
+- **Upgrading from v0.8.1:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
 - **Upgrading from v0.8.0 is a one-time manual installation.** The previous launcher cannot follow the repository rename. Verify the archive and extract the full ZIP to a new folder. Run its launcher, select the adjacent core and confirm your game, data and cache paths. Keep the old folder as a fallback.
 - The first installation is manual. Use a new folder, not an existing Americas Launcher or upstream VODKA folder. The edition does not replace another installation.
 

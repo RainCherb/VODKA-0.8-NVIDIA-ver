@@ -1,8 +1,10 @@
 # Frame Warp experiments
 
-VODKA uses NVIDIA NGX directly for Frame Warp. It looks for the optional `nvngx_latewarp.dll` at startup. The Streamline Latewarp bridge is unnecessary. These changes include no runtime binaries or downloader.
+VODKA uses NVIDIA NGX directly for Frame Warp. These changes include no runtime binaries or downloader. Use a compatible local, NVIDIA-signed `nvngx_latewarp.dll`; do not install a patched runner from another VODKA version over this pair. Streamline Latewarp bridge is not required. Selecting the feature in settings is not proof the backend has loaded or that a frame was warped. Check the game status and runtime log.
 
-The camera controls, mirrored margins and field experiment adapt [tomk134's fw4 patch](https://github.com/tomk134/vodka-fw/tree/02792df2492a711c77b4903384f251dcb30741f6) for VODKA's presentation path. Frame Warp stays off by default. In an isolated test profile, select `frame_warp = on` in `settings.ini`. Set environment overrides before starting the process. Remove them and restart to restore defaults.
+Frame Warp is distinct from Reflex Low Latency and is off by default. In the launcher or in-game F10 Picture menu, choose the standard experimental mode first. It is intended for use without Frame Generation. The separate experimental DLSS Frame Generation combination operates on the input frame; do not assume generated frames are individually warped or that the feature reduces total system latency by a given amount. Switch Frame Warp off if you see ghosting, duplicated edges or unstable camera motion. Frame Warp is a camera-latency experiment, not an FPS optimization. With low base FPS or when first comparing MSVC and GNU, leave it off. For comparison, [NVIDIA recommends above 70 FPS in THE FINALS](https://www.nvidia.com/en-eu/geforce/news/reflex-2-frame-warp-available-now-in-the-finals/) for best image quality; this is not a measured threshold for VODKA.
+
+The camera controls, mirrored margins and field experiment adapt [tomk134's fw4 patch](https://github.com/tomk134/vodka-fw/tree/02792df2492a711c77b4903384f251dcb30741f6) for VODKA's presentation path. Frame Warp stays off by default. In an isolated test profile, select `frame_warp = on` in the `[picture]` section of `settings.ini` (or `with_fg` to explicitly try the DLSS FG combination). Set environment overrides before starting the process. Remove them and restart to restore defaults.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

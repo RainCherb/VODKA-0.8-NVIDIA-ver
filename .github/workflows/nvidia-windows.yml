@@ -46,6 +46,19 @@ jobs:
           npm install --global pnpm@11.21.0 --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'pnpm installation failed.' }
           pnpm --version
+      - name: Test release contract and launcher
+        run: |
+          python -B scripts/tests/test_nvidia_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Offline release contract failed.' }
+          Push-Location launcher
+          try {
+            pnpm install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher dependency install failed.' }
+            pnpm test
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher UI tests failed.' }
+          } finally {
+            Pop-Location
+          }
       - name: Stage only the exact pinned shader set
         run: |
           $source = Join-Path $env:RUNNER_TEMP 'upstream-v073.zip'
@@ -57,16 +70,8 @@ jobs:
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
           ./scripts/build-release.ps1 -NvidiaPortable -SkipInstaller -ShaderOutputDir $pack
-      - name: Check the portable archive, version and entry point
-        run: |
-          $unpacked = Join-Path $env:RUNNER_TEMP 'portable-check'
-          Expand-Archive -LiteralPath 'dist/vodka-win64.zip' -DestinationPath $unpacked
-          $expected = (Get-Content -Raw -LiteralPath 'launcher/package.json' | ConvertFrom-Json).version
-          & (Join-Path $unpacked 'Verify-Portable.ps1') -HashesOnly
-          $actual = & (Join-Path $unpacked 'vodka.exe') --version
-          if ($LASTEXITCODE -ne 0 -or "$actual".Trim() -cne "vodka $expected") {
-            throw "Unexpected runtime version: $actual (exit $LASTEXITCODE)."
-          }
+      - name: Verify the packaged pair and native runtime entry point
+        run: ./scripts/test-msvc-artifact.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vodka-msvc-x64-${{ github.sha }}

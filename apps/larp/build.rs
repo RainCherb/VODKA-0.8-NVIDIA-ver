@@ -30,6 +30,9 @@ use std::time::SystemTime;
 #[path = "build_support/shader_output.rs"]
 mod shader_output;
 
+#[path = "build_support/windows_version.rs"]
+mod windows_version;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support/shader_output.rs");
@@ -37,6 +40,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
     }
+    windows_version::embed();
     replacements();
     build_id();
 }

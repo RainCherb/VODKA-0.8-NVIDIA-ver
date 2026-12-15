@@ -825,7 +825,6 @@ pub fn prepare() -> Result<String, String> {
     let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     let mut extra_dirs: Vec<String> = Vec::new();
     for extra in [
-        std::env::var("LARP_LATEWARP_PATH").ok(),
         std::env::var("LARP_STREAMLINE_DIR").ok(),
         crate::framewarp::latewarp_search_dir(),
     ]
@@ -918,6 +917,8 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
         rr_available,
     });
+    // The settings file and the NGX device can become ready in either order.
+    crate::framewarp::prepare_if_selected();
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),

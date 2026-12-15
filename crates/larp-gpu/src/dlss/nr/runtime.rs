@@ -32,7 +32,7 @@ fn unverified(step: &'static str, error: Option<std::io::Error>) -> &'static str
     tracing::warn!(
         step,
         code,
-        "DLSS neural rendering: cannot verify a local nvngx_dlssnr.dll copy"
+        "NGX: cannot verify a local model copy"
     );
     UNVERIFIED
 }
@@ -242,6 +242,10 @@ fn same_location(path: &Path, resolved: &Path) -> bool {
 }
 
 fn local_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
+    local_copy_named(dir, RUNTIME)
+}
+
+fn local_copy_named(dir: &Path, name: &str) -> Result<Option<LocalCopy>, &'static str> {
     if !local(dir) {
         return Err(NOT_LOCAL);
     }
@@ -254,7 +258,7 @@ fn local_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
         };
         parents.push(handle);
     }
-    let path = dir.join(RUNTIME);
+    let path = dir.join(name);
     let Some(model) = open_component(&path, false)? else {
         return Ok(None);
     };
@@ -268,14 +272,45 @@ fn local_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
 }
 
 fn verify_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
-    let Some(copy) = local_copy(dir)? else {
+    verify_named(dir, RUNTIME, INVALID)
+}
+
+fn verify_named(dir: &Path, name: &str, invalid: &'static str) -> Result<Option<LocalCopy>, &'static str> {
+    let Some(copy) = local_copy_named(dir, name)? else {
         return Ok(None);
     };
-    let path = dir.join(RUNTIME);
+    let path = dir.join(name);
     // Do not expose paths or certificate details in diagnostics.
-    crate::streamline::verify_signed_by(&path, SIGNER).map_err(|_| INVALID)?;
+    crate::streamline::verify_signed_by(&path, SIGNER).map_err(|_| invalid)?;
     copy.recheck(&path)?;
     Ok(Some(copy))
+}
+
+const LATEWARP: &str = "nvngx_latewarp.dll";
+const BAD_WARP: &str = "Invalid NVIDIA signature on nvngx_latewarp.dll";
+
+/// Validate the optional extra directory before it becomes an NGX search root.
+/// This does not substitute for checking *all* copies at activation.
+pub(crate) fn latewarp_candidate(dir: &Path) -> Result<bool, &'static str> {
+    verify_named(dir, LATEWARP, BAD_WARP).map(|copy| copy.is_some())
+}
+
+/// Use the same offline signing and lifetime rules as the signed NR backend.
+/// No direct loader, third-party shim, download or modification of the DLL.
+pub(crate) fn check_latewarp(ngx: &Ngx) -> Result<bool, &'static str> {
+    static PINS: OnceLock<Result<Vec<LocalCopy>, &'static str>> = OnceLock::new();
+    PINS.get_or_init(|| {
+        let exe = std::env::current_exe().map_err(|_| NOT_LOCAL)?;
+        signed_copies(
+            exe.parent().ok_or(NOT_LOCAL)?,
+            ngx.model_dir.as_deref(),
+            &ngx.extra_dirs,
+            |dir| verify_named(dir, LATEWARP, BAD_WARP),
+        )
+    })
+    .as_ref()
+    .map(|copies| !copies.is_empty())
+    .map_err(|reason| *reason)
 }
 
 impl LocalCopy {
@@ -981,6 +1016,21 @@ mod tests {
         assert!(matches!(verify_copy(&root), Err(INVALID)));
         drop(direct);
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn latewarp_rejects_unsigned_and_ambiguous_candidates() {
+        let root = std::env::temp_dir().join(format!("larp-latewarp-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(latewarp_candidate(&root), Ok(false));
+        assert!(latewarp_candidate(Path::new("relative")).is_err());
+        assert!(latewarp_candidate(Path::new(r"\\server\share")).is_err());
+        let file = root.join(LATEWARP);
+        std::fs::write(&file, b"not a runtime").unwrap();
+        assert_eq!(latewarp_candidate(&root), Err(BAD_WARP));
+        assert!(verify_copy(&root).unwrap().is_none());
+        std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 

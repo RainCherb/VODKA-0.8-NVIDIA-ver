@@ -258,6 +258,8 @@ fn main() -> Result<()> {
     // or start a profiler session. clap exits here for those requests.
     let cli = Cli::parse();
     std::hint::black_box(RELEASE_CHANNEL);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    std::hint::black_box("VODKA-TARGET:x86_64-pc-windows-msvc;");
     larp_core::logging::init();
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
@@ -276,7 +278,7 @@ fn main() -> Result<()> {
     ))]
     std::hint::black_box("VODKA-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), edition = "VODKA 0.8 - NVIDIA ver.", "vodka build");
+    tracing::info!(build = std::hint::black_box(BUILD_ID), edition = "VODKA 0.8 - NVIDIA ver.", version = env!("CARGO_PKG_VERSION"), "vodka build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     match cli.command {

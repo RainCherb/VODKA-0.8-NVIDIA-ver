@@ -50,6 +50,7 @@
 //! as it is; the title presents HDR10.
 
 mod runtime;
+pub(crate) use runtime::{check_latewarp, latewarp_candidate};
 mod timing;
 
 use crate::resource::HostTexture;

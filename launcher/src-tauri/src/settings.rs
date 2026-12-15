@@ -30,7 +30,6 @@ pub struct Definition {
 pub fn definitions() -> Vec<Definition> {
     SETTINGS
         .iter()
-        .filter(|def| !def.ini_only())
         .map(|def| Definition {
             key: def.key,
             label: def.label,
@@ -61,6 +60,11 @@ fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
         .find(|choice| choice.text.eq_ignore_ascii_case(value))
         .or_else(|| {
             let number = value.parse::<f64>().ok()?;
+            // Match the game: only the explicit with_fg token opts into
+            // this mode. Numeric 2 was previously invalid.
+            if def.target == title::Target::FrameWarp && (number - 2.0).abs() < 1e-4 {
+                return None;
+            }
             def.choices
                 .iter()
                 .find(|choice| (choice.value - number).abs() < 1e-4)
@@ -77,7 +81,7 @@ fn parse(text: &str) -> Values {
     {
         if let Some(def) = SETTINGS
             .iter()
-            .find(|def| !def.at_launch() && !def.ini_only() && def.key == key)
+            .find(|def| !def.at_launch() && def.key == key)
             && let Some(value) = parse_value(def, value)
         {
             if value == DEFAULT {
@@ -133,7 +137,7 @@ fn comment_only(line: &str) -> Option<String> {
 }
 
 fn rewrite(text: &str, changes: &Values) -> Result<String> {
-    let defs: HashMap<_, _> = SETTINGS.iter().filter(|def| !def.ini_only()).map(|def| (def.key, def)).collect();
+    let defs: HashMap<_, _> = SETTINGS.iter().map(|def| (def.key, def)).collect();
     for (key, value) in changes {
         let def = defs
             .get(key.as_str())
@@ -289,13 +293,26 @@ mod tests {
     }
 
     #[test]
-    fn ini_only_warp_is_preserved_but_unavailable_to_the_launcher() {
-        let text = "[picture]\nframe_warp = on ; local experiment\n";
-        assert!(definitions().iter().all(|d| d.key != "frame_warp"));
-        assert!(!parse(text).contains_key("frame_warp"));
+    fn frame_warp_preserves_manual_edits_and_never_switches_reflex_or_generation() {
+        let text = "[picture]\nframe_warp = on ; local experiment\nreflex = boost\nframe_generation = off\n";
+        let def = definitions().into_iter().find(|d| d.key == "frame_warp").unwrap();
+        assert_eq!(def.choices, ["off", "on", "with_fg"]);
+        assert_eq!(def.default_detail, Some("off"));
+        assert_eq!(parse(text)["frame_warp"], "on");
+        assert_eq!(parse("frame_warp = 1")["frame_warp"], "on");
+        assert!(!parse("frame_warp = 2").contains_key("frame_warp"));
         let changes = Values::from([("reflex".into(), "on".into())]);
         assert!(rewrite(text, &changes).unwrap().contains("frame_warp = on ; local experiment"));
-        assert!(rewrite(text, &Values::from([("frame_warp".into(), "on".into())])).is_err());
+        let change = |mode: &str| Values::from([("frame_warp".into(), mode.into())]);
+        for mode in ["off", "on", "with_fg"] {
+            let saved = rewrite(text, &change(mode)).unwrap();
+            assert!(saved.contains(&format!("frame_warp = {mode} ; local experiment")));
+            assert_eq!(parse(&saved)["frame_warp"], mode);
+            assert_eq!(parse(&saved)["reflex"], "boost");
+            assert_eq!(parse(&saved)["frame_generation"], "off");
+            assert!(!parse(&rewrite(&saved, &change("default")).unwrap()).contains_key("frame_warp"));
+        }
+        assert!(rewrite(text, &change("unknown")).is_err());
     }
 
     #[test]

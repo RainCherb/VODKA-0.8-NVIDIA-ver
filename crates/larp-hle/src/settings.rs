@@ -160,6 +160,11 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         return Some(Some(i));
     }
     let n = value.parse::<f64>().ok()?;
+    // The old two-state parser rejected 2. Never activate the new FG
+    // experiment from an old invalid number: require the explicit token.
+    if s.target == Target::FrameWarp && (n - 2.0).abs() < 1e-4 {
+        return None;
+    }
     s.choices
         .iter()
         .position(|c| (c.value - n).abs() < 1e-4)
@@ -1268,6 +1273,17 @@ mod tests {
     }
 
     #[test]
+    fn frame_warp_keeps_legacy_values_and_requires_explicit_fg_opt_in() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::FrameWarp).unwrap();
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(parse(def, "0"), Some(Some(0)));
+        assert_eq!(parse(def, "ON"), Some(Some(1)));
+        assert_eq!(parse(def, "with_fg"), Some(Some(2)));
+        assert_eq!(parse(def, "2"), None);
+        assert!(file::default_text().contains("frame_warp = default\n"));
+    }
+
+    #[test]
     fn panel_scale_env_takes_a_percent_or_a_factor_within_bounds() {
         let def = SETTINGS.iter().find(|d| d.target == Target::PanelScale).unwrap();
         assert_eq!(parse(def, "50%"), None);
@@ -1318,7 +1334,7 @@ mod tests {
             input(0, false);
         };
         let row = SETTINGS.iter()
-            .filter(|s| s.page == larp_game::settings::Page::Picture && !s.at_launch() && !s.ini_only())
+            .filter(|s| s.page == larp_game::settings::Page::Picture && !s.at_launch())
             .position(|s| s.target == Target::PanelScale)
             .unwrap();
         press(TOGGLE);

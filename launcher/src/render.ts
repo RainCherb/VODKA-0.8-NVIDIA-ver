@@ -34,6 +34,7 @@ const TITLE_CASE: Values = {
   off: 'Off',
   on: 'On',
   boost: 'Boost',
+  with_fg: 'With DLSS FG',
   hardware: 'Hardware',
   native: 'Native / DLAA',
   quality: 'Quality',
@@ -124,6 +125,20 @@ function frameGenerationOptions(): SegmentedOption[] {
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )
+}
+
+// A preference, never a capability claim. Only the game can verify the
+// NVIDIA signature, NGX, driver and actual selected adapter. Keep Off
+// reachable if the saved preference no longer matches this machine.
+function frameWarpOptions(): SegmentedOption[] {
+  const rtx = !state.hardwarePending && state.boot?.platform?.runnerChoices?.length === 0
+    && state.hardware?.vendorId === 0x10de && /\bRTX\b/i.test(state.hardware.gpu ?? '')
+  const fgOff = ['default', 'off'].includes(settingValue('frame_generation'))
+  const dlssFg = !fgOff && ['default', 'dlss'].includes(settingValue('frame_generator'))
+  return segmentedTitleControls.frame_warp.map(opt => ({
+    ...opt,
+    disabled: opt.value !== 'off' && (!rtx || (opt.value === 'on' ? !fgOff : !dlssFg)),
+  }))
 }
 
 function larpRootDir(): string {
@@ -445,7 +460,8 @@ function renderTitleSettingRow(def: Definition): string {
   } else if (!isRes && titleSwitchOff[def.key]) {
     controlHtml = renderSwitch('title-switch', def.key, def.label, current === 'on', dim.disabled)
   } else if (!isRes && segmentedTitleControls[def.key]) {
-    const segOptions = def.key === 'frame_generation' ? frameGenerationOptions() : segmentedTitleControls[def.key]
+    const segOptions = def.key === 'frame_generation' ? frameGenerationOptions()
+      : def.key === 'frame_warp' ? frameWarpOptions() : segmentedTitleControls[def.key]
     controlHtml = renderSegmentedHtml('setting', def.key, current, segOptions, dim.disabled)
   } else if (!isRes && isBinarySwitchDef(def)) {
     controlHtml = renderSegmentedHtml('setting', def.key, current, automaticSwitchOptions, dim.disabled)
@@ -695,6 +711,7 @@ export {
   formatSliderReadout,
   formatTimestamp,
   frameGenerationOptions,
+  frameWarpOptions,
   getFieldDimState,
   isBulkSetupFix,
   isBusyProcess,
