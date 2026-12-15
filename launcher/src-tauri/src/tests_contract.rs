@@ -86,7 +86,8 @@ fn renderer_worker_options_preserve_manual_choices_and_default_to_auto() {
 #[test]
 #[cfg(windows)]
 fn empty_config_has_the_windows_wire_defaults() {
-    let defaults = json!({
+    let defaults: serde_json::Value = serde_json::from_str(
+        r#"{
         "language": "auto",
         "rememberWindowState": true,
         "theme": {"preset": "ember", "colors": {}},
@@ -103,12 +104,14 @@ fn empty_config_has_the_windows_wire_defaults() {
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
             "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
-            "weatherFix": false, "gpuCrashDiagnostics": false,
+            "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
             "useMfgUnlocker": false, "mfgUnlocker": ""
         }
-    });
+    }"#,
+    )
+    .unwrap();
     assert_eq!(to_value(Config::default()).unwrap(), defaults);
     assert_eq!(
         to_value(serde_json::from_str::<Config>("{}").unwrap()).unwrap(),
@@ -251,6 +254,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         assert_eq!(loaded.launch.console, "series-x");
         assert_eq!(loaded.launch.ds_input, config::PlayStationInput::Native);
         assert_eq!(loaded.launch.subrender_workers, clamped);
+        loaded.validate().unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved, to_value(loaded).unwrap());
     }

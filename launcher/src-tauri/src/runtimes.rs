@@ -16,6 +16,9 @@ use zip::ZipArchive;
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
 const NR_DLL: &str = "nvngx_dlssnr.dll";
+// Pinned 310.7 is under one MiB. Bound both the response and local import;
+// verify the full digest even for a response without Content-Length.
+const LATEWARP_LIMIT: u64 = 2 * 1024 * 1024;
 // Only the pinned NR archive and its two known DLLs need higher limits.
 const NR_ARCHIVE_SIZE: u64 = 745_405_590;
 const NR_MAX_MEMBER: u64 = 276_162_560;
@@ -34,7 +37,9 @@ struct Member {
 
 impl Member {
     fn size_limit(&self) -> u64 {
-        if self.name == NR_DLL {
+        if self.name == "nvngx_latewarp.dll" {
+            LATEWARP_LIMIT
+        } else if self.name == NR_DLL {
             NR_MAX_MEMBER
         } else {
             MAX_MEMBER
@@ -75,7 +80,9 @@ impl Package {
     }
 
     fn download_limit(&self) -> u64 {
-        if self.is_nr() {
+        if self.id == "dlss-latewarp" {
+            LATEWARP_LIMIT
+        } else if self.is_nr() {
             NR_ARCHIVE_SIZE
         } else {
             MAX_DOWNLOAD
@@ -154,6 +161,20 @@ const PACKAGES: &[Package] = &[
             "nvngx_dlssd.dll",
             "",
             "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        )],
+    },
+    Package {
+        id: "dlss-latewarp",
+        title: "NVIDIA Reflex 2 Frame Warp 310.7",
+        detail: "Reduces camera input latency on RTX cards (optional).",
+        folder: "dlss",
+        source: Source::Files {
+            base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7",
+        },
+        members: &[Member::new(
+            "nvngx_latewarp.dll",
+            "",
+            "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
         )],
     },
     // The two openNR 310.9.16 reference hashes identify the signed input and
@@ -662,7 +683,7 @@ fn prepare_dir(root: &Path, package: &Package) -> Result<(PathBuf, Option<File>)
     let dir = root.join(package.folder);
     fs::create_dir_all(&dir)?;
     #[cfg(windows)]
-    if package.is_nr() {
+    if package.is_nr() || package.id == "dlss-latewarp" {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         use windows::Win32::Storage::FileSystem::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -676,8 +697,11 @@ fn prepare_dir(root: &Path, package: &Package) -> Result<(PathBuf, Option<File>)
         let meta = guard.metadata()?;
         ensure!(
             meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-            "Cannot install Neural Rendering into a linked directory"
+            "Cannot install {} into a linked directory", package.title
         );
+        if package.id == "dlss-latewarp" {
+            return Ok((dir, Some(guard)));
+        }
         // Also reject a link in the opposite direction, from the other
         // package to this otherwise ordinary directory.
         let other = root.join(if package.id == "dlss-nr" {

@@ -21,6 +21,10 @@ SUMS = "SHA256SUMS.txt"
 MARKER = b"VODKA-CHANNEL:RainCherb/vodka-rtx;"
 BOOTSTRAP = {"vodka-portable.txt", "WebView2Loader.dll"}
 LIMIT = 256 << 20
+# This is an opt-in download. Neither the DLL nor an installer executable
+# belongs in the portable package. Re-pin after reviewing a runtime change.
+LATEWARP_BASE = b"https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7"
+LATEWARP_PIN = b"4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2"
 
 
 def require(value, message):
@@ -179,6 +183,19 @@ def executable(data, subsystem, prefix, parts):
     return stamp
 
 
+def check_latewarp(launcher, script):
+    # Sanity-check the actual ZIP rather than only the two source catalogs.
+    # This is not a signature check; CI separately runs the Windows installer.
+    markers = (LATEWARP_BASE, LATEWARP_PIN, b"nvngx_latewarp.dll")
+    require(b"dlss-latewarp" in launcher and all(m in launcher for m in markers),
+            "Missing or stale Frame Warp launcher catalog")
+    require(b"DLSSLATEWARP" in script and all(m in script for m in markers),
+            "Missing or stale Frame Warp script catalog")
+    source = (ROOT / "scripts/get-runtimes.ps1").read_bytes()
+    require(source.replace(b"\r\n", b"\n") == script.replace(b"\r\n", b"\n"),
+            "Packaged runtime installer differs from checkout")
+
+
 def check(dist, prefix, parts):
     path = dist / ARCHIVE
     sums = dist / SUMS
@@ -231,6 +248,8 @@ def check(dist, prefix, parts):
         core, launcher = z.read("vodka.exe"), z.read("vodka-launcher.exe")
         stamp = executable(core, 3, prefix, parts)
         require(executable(launcher, 2, prefix, parts) == stamp, "Launcher and core do not match")
+        if parts >= (0, 8, 3):
+            check_latewarp(launcher, z.read("scripts/get-runtimes.ps1"))
         print(f"PASS {REPO} {stamp.decode()}, {len(info)} files, SHA-256 {outer}")
 
 

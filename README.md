@@ -5,9 +5,11 @@
 - [Download the current NVIDIA ver. release](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/latest).
 - [Installation and owner release guide (Russian)](docs/release-rtx-ru.md).
 - [Changes](CHANGELOG.md). In-app checks and installs only use stable releases in this repository. A newer release needs its own increasing tag, matching executables, ZIP and SHA-256 sidecar. Installation always requires confirmation.
-- **Upgrading from v0.8.1:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
+- **Upgrading from v0.8.1 or v0.8.2:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
 - **Upgrading from v0.8.0 is a one-time manual installation.** The previous launcher cannot follow the repository rename. Verify the archive and extract the full ZIP to a new folder. Run its launcher, select the adjacent core and confirm your game, data and cache paths. Keep the old folder as a fallback.
 - The first installation is manual. Use a new folder, not an existing Americas Launcher or upstream VODKA folder. The edition does not replace another installation.
+
+Version **v0.8.3** incorporates the changes through [upstream v0.7.5](https://github.com/skuza-oss/vodka/releases/tag/v0.7.5). Keep your existing shader cache. An updated driver or a different settings profile may still require pipeline preparation. See [Reflex 2 and its optional runtime](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.3/docs/frame-warp.md) before enabling it.
 
 The compatibility background and contributor credits below come from the upstream project. Benchmark results from other builds are not measurements of this release.
 
@@ -73,9 +75,19 @@ $env:LARP_FRAME_RATE = '60'
 
 Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. If a `data` or `cache` folder already exists beside `vodka.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
-### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
+### Reflex 2 Frame Warp
 
-On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
+On Windows with an NVIDIA RTX GPU, select an active upscaler, then enable **Reflex 2 Frame Warp** in **Settings → Upscaling & Frame Gen**. Under **System → Runtimes**, install **NVIDIA Reflex 2 Frame Warp 310.7** and restart the game. The optional `nvngx_latewarp.dll` is fetched separately from the pinned [upstream runtime package](https://github.com/skuza-oss/vodka-runtimes/releases/tag/latewarp-310.7), not bundled in the ZIP. It does not replace the game runner or change the application's update channel.
+
+The default is Off. **F10 → Picture** lets you toggle Frame Warp and set its reach (1.0° to 4.0°, default 1.9°). Check F9 or F10 for the actual status. The v0.8.2 setting `frame_warp = with_fg` now reads as `on`; neither option enables frame generation or changes the separate Reflex setting. This experiment targets camera response, not FPS. Try it without frame generation first. When DLSS Frame Generation is active, the input frame can be warped; FSR or XeSS generation pauses the effect. For tuning and limitations, see [Frame Warp](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.3/docs/frame-warp.md).
+
+### DLSS 5 Neural Rendering
+
+Neural Rendering is experimental and off by default. It requires native Windows, an active upscaler and a current NVIDIA driver. Use **Get Runtimes** to install the model. GeForce RTX 50 and recognized RTX PRO Blackwell workstation and laptop GPUs require a signed NVIDIA model and confirmation from NGX. GeForce RTX 20/30/40 and recognized RTX A-series and RTX Ada workstation and laptop GPUs prefer the signed model and can use the SHA-256-verified openNR fallback with driver 610.88 or newer. A model number alone, such as RTX 5000, does not identify the architecture.
+
+### Frame Generation
+
+DLSS Frame Generation requires compatible hardware and drivers. Selecting a multiplier does not establish support. The optional third-party MFG-Unlocker is not enabled by default in this edition and is not equivalent to native hardware support. On a compatible GPU, an example configuration is:
 
 ```ini
 upscaler = dlss
@@ -220,7 +232,9 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | --- | --- |
 | `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports. |
 | `LARP_HOST_RAM_FLOOR_MB=768` | Skip new optional GPU copies when free system memory drops below 768 MiB. Off by default. Host copies may take more memory and run slower. |
-| `LARP_THIN_PRIORITY=demand` | Translator thread priority (case-insensitive). The default, `demand`, boosts priority only for blocking work. Use `normal` to disable the boost or `above` for constant above-normal priority. |
+| `LARP_THIN_PRIORITY=demand` | Boost priority for blocking translator work only (the default). Use `above` for constant above-normal priority. |
+| `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |
+| `LARP_THIN_PRIORITY=normal-unthrottled` | Keep translator threads at normal priority with the power request from demand mode, to test priority and power throttling separately. |
 | `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
 | `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental. Allow up to four times as many texture requests per frame after two slow frames. Keeps the game's page budget and returns to normal under RAM or VRAM pressure. Off by default. |
 | `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
@@ -270,7 +284,7 @@ VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its ups
 - **larp (CNF build)** and its contributors provided the direct source base for this fork. [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6).
 - **Community Enhanced larp** (`gamingwithhomie/larp`) and its contributors provided several ported correctness, stability, performance, and screen-effect toggles (save recovery, indirect-record validation, BC7 dictionary decoding, GPU buffer sync/readback, `Wait32BitValueX` mask, Chapter 1 hang fix, upload deduplication, VRAM/RT/query optimizations, and PR #591 screen-effect wiring). [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
 - **VI-Ultrawide**, by outcome, provides ultrawide and any-resolution support with a scaled HUD (v0.1.9, built in as `crates/larp-ultrawide`). [outcome/VI-Ultrawide](https://github.com/outcome/VI-Ultrawide).
-- **Universal MFG-Unlocker** (`dashdogy/MFG-Unlocker`), downloaded on demand with pinned SHA-256 verification by the launcher and `scripts/get-runtimes.ps1`, unlocks native Streamline DLSS Frame Generation on RTX 20/30/40 GPUs. [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker).
+- **Universal MFG-Unlocker** (`dashdogy/MFG-Unlocker`), downloaded on demand with pinned SHA-256 verification by the launcher and `scripts/get-runtimes.ps1`, is a third-party compatibility option, not an NVIDIA feature. [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker).
 - **OceanDrive**, by SpaYco and contributors (GPL-3.0), provided async depth-tested geometry / depth-only / shadow / quad-mask PSO compilation, slow PSO stall diagnostics, Series S native TAAU upscaler fallback, and automatic NVIDIA shader-heap profile setup. [OceanDrive](https://oceanport.site/SpaYco/OceanDrive).
 - **Upstream `larpcity/larp`** contributors (GPL-3.0-or-later) provided dozens of ported CPU/GPU/DXR/shader/correctness improvements integrated across `v0.3.0`–`v0.4.0` (including `#930`, `#1017`, `#1092`, `#1127`, `#1140`, `#1400`, `#1403`, `#1418`, `#1432`, `#1436`, `#1437`, `#1444`, `#1447`, `#1459`, `#1465`, `#1477`, `#1526`, `#1549`, `#1585`, `#1640`, `#1679`, `#1684`, `#1700`, `#1712`, `#1713`, `#1716`, `#1717`, `#1719`, `#1735`, `#1755`, `#1769`, `#1774`, `#1818`, `#1820`, `#1837`, `#1860`, `#1864`, `#1874`, `#1965`, `#2458`, `#3096`, `#3121`, `#3145`, `#3251`, `#3531`). [larpcity/larp](https://github.com/larpcity/larp).
 - **GIMZZY** (`GimzzyLarpSrcV3.0.0`, GPL-3.0-or-later) provided the audio crackling fix suite (MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`, x86_64 MXCSR FTZ+DAZ denormal flushing, 60 ms XMA decoded-ahead lead buffer, pooled XMA/Opus buffers, non-blocking refill, 50 ms dry-hold), RAM/VRAM leak & settle-hitch cures (`drivercache` NVIDIA DXCache working-set trimmer, `sweepfree`, `cardwait`, placed-view shape ring & descriptor normalization), GPU overlap/RT improvements (`sendprep`, `placeline`, `cullfirst`, `LARP_RT_FAST_TRACE`), and `larp-shader` passes (`meshexact`, `interphigh`, `f16native`).

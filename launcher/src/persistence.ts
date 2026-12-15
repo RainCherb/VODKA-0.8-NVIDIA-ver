@@ -1,7 +1,7 @@
 import { segmentedTitleControls, titleSwitchOff } from './controls'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
-import { el, formatChoiceLabel, frameGenerationOptions, frameWarpOptions, settingValue } from './render'
+import { el, formatChoiceLabel, frameGenerationOptions, getFieldDimState, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
 import { type LinuxOptions, type Paths, type Values } from './types'
@@ -135,8 +135,9 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   if (state.config?.linux && Object.hasOwn(state.config.linux.pins, key)) return
   // Recheck hardware and the current FG selection after a keyboard/pointer
   // event. Reset and Off are allowed even after changing adapters.
-  if (key === 'frame_warp' && nextValue !== 'default'
-    && !frameWarpOptions().some(opt => opt.value === nextValue && !opt.disabled)) return
+  if (key === 'frame_warp' && nextValue !== 'default' && nextValue !== 'off'
+    && (nextValue !== 'on' || settingValue(key) === 'on' || getFieldDimState(key).disabled)) return
+  if (key === 'frame_warp_reach' && nextValue !== 'default' && getFieldDimState(key).disabled) return
   state.settingsRequest++ // Invalidate older reads and writes even while this edit is debounced.
   if (nextValue === 'default') delete state.values[key]
   else state.values[key] = nextValue

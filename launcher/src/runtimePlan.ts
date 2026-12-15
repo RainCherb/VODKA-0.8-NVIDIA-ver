@@ -26,15 +26,16 @@ interface Selection {
   rr: string
   int8: boolean
   unlocker: boolean
+  frameWarp?: string
 }
 
 export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection, agility = true) {
   if (!agility) packages = packages.filter(pkg => pkg.id !== 'agility')
   const target = vendor(gpu)
-  const rtx = target === 'nvidia'
-  const automatic = rtx ? 'dlss' : 'fsr'
+  const nvidia = target === 'nvidia'
+  const automatic = nvidia ? 'dlss' : 'fsr'
   const provider = (value: string) =>
-    value === 'default' || (!rtx && value === 'dlss') ? automatic : value
+    value === 'default' || (!nvidia && value === 'dlss') ? automatic : value
   const up = provider(selected.upscaler)
   const fg = provider(selected.generator)
   const wanted = new Set(agility ? ['agility', 'sdl'] : ['sdl'])
@@ -43,6 +44,7 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
     if (selected.rr === 'on') wanted.add('dlss-rr')
     if (selected.int8) wanted.add('dlss-int8')
   }
+  if (nvidia && /\bRTX\b/i.test(gpu?.gpu ?? '') && selected.frameWarp === 'on') wanted.add('dlss-latewarp')
   if (!['default', 'off'].includes(selected.generation)) {
     wanted.add(fg)
     if (fg === 'dlss') {

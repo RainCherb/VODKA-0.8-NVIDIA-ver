@@ -34,7 +34,6 @@ const TITLE_CASE: Values = {
   off: 'Off',
   on: 'On',
   boost: 'Boost',
-  with_fg: 'With DLSS FG',
   hardware: 'Hardware',
   native: 'Native / DLAA',
   quality: 'Quality',
@@ -102,6 +101,21 @@ function isNvidiaGpu(): boolean {
   return vendor(state.hardware) === 'nvidia'
 }
 
+// Keep workstation models and suffixes in sync with dlss/nr/runtime.rs.
+function neuralRenderingGpu(gpu: string): boolean {
+  const name = gpu.replace(/\0+$/, '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '')
+  if (!/^(?:NVIDIA )?RTX /i.test(name)) {
+    const match = /(?:^| )GeForce (.*)$/i.exec(name)
+    return match !== null && /^RTX [2-5]0[1-9]\d(?:Ti|D)?(?: |$)/i.test(match[1])
+  }
+  const workstation = name.replace(/^(?:NVIDIA )?RTX /i, '')
+  if (/^PRO (?:6000 Blackwell (?:Max-Q )?Workstation|4000 Blackwell SFF) Edition$/i.test(workstation)) return true
+  const model = workstation.replace(/ (?:Laptop|Mobile)(?: GPU)?$/i, '')
+  return /^(?:A400|A500|A1000(?: 6GB)?|A2000(?: (?:8|12)GB)?|A3000(?: 12GB)?|A4000|A4500|A5000|A5500|A6000)$/i.test(model)
+    || /^(?:2000|3000|3500|4000(?: SFF)?|5000|6000) Ada(?: Generation)?$/i.test(model)
+    || /^PRO (?:500|1000|2000|3000|4000|4500|5000|6000) Blackwell(?: Generation)?$/i.test(model)
+}
+
 function isIntelGpu(): boolean {
   return vendor(state.hardware) === 'intel'
 }
@@ -111,6 +125,7 @@ function selectedRuntimes() {
     upscaler: settingValue('upscaler'), generator: settingValue('frame_generator'),
     generation: settingValue('frame_generation'), rr: settingValue('ray_reconstruction'),
     int8: state.config.launch.dlssInt8 !== 'off', unlocker: state.config.launch.useMfgUnlocker,
+    frameWarp: state.boot?.platform?.runnerChoices?.length === 0 ? settingValue('frame_warp') : 'off',
   }, state.boot?.platform?.agility)
 }
 
@@ -125,20 +140,6 @@ function frameGenerationOptions(): SegmentedOption[] {
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )
-}
-
-// A preference, never a capability claim. Only the game can verify the
-// NVIDIA signature, NGX, driver and actual selected adapter. Keep Off
-// reachable if the saved preference no longer matches this machine.
-function frameWarpOptions(): SegmentedOption[] {
-  const rtx = !state.hardwarePending && state.boot?.platform?.runnerChoices?.length === 0
-    && state.hardware?.vendorId === 0x10de && /\bRTX\b/i.test(state.hardware.gpu ?? '')
-  const fgOff = ['default', 'off'].includes(settingValue('frame_generation'))
-  const dlssFg = !fgOff && ['default', 'dlss'].includes(settingValue('frame_generator'))
-  return segmentedTitleControls.frame_warp.map(opt => ({
-    ...opt,
-    disabled: opt.value !== 'off' && (!rtx || (opt.value === 'on' ? !fgOff : !dlssFg)),
-  }))
 }
 
 function larpRootDir(): string {
@@ -226,8 +227,10 @@ function runtimeNote(id: 'dlss' | 'xess'): string {
 
 function neuralRuntimeId(): 'dlss-nr' | 'dlss-nr-compat' | undefined {
   if (state.boot?.platform?.runnerChoices?.length !== 0 || state.hardware?.vendorId !== 0x10de) return
-  const generation = /(?:^|\s)GeForce\s+RTX\s+([2-5])0[1-9]\d(?:Ti|D)?(?:\s|$)/i.exec(state.hardware.gpu ?? '')?.[1]
-  if (generation) return generation === '5' ? 'dlss-nr' : 'dlss-nr-compat'
+  const name = state.hardware.gpu ?? ''
+  if (!neuralRenderingGpu(name)) return
+  // Only after checking the whole adapter family: RTX 5000 Ada is not Blackwell.
+  return /\bBlackwell\b|\bGeForce\s+RTX\s+50/i.test(name) ? 'dlss-nr' : 'dlss-nr-compat'
 }
 
 // #2499: the optional package is not part of "Install recommended". Show
@@ -259,12 +262,30 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
+  if (key === 'frame_warp' || key === 'frame_warp_reach') {
+    // A saved conflict can be switched off, but its reach cannot be adjusted.
+    const enabled = settingValue('frame_warp') === 'on'
+    if (key === 'frame_warp' && enabled) return { disabled: false }
+    if (state.hardwarePending || state.boot?.platform?.runnerChoices?.length !== 0
+      || !isNvidiaGpu() || !/\bRTX\b/i.test(state.hardware?.gpu ?? '')) {
+      return { disabled: true, offHint: t(friendlyDescriptions.frame_warp) }
+    }
+    if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
+    const dlssGen = gen === 'dlss' || gen === 'default' // Auto selects DLSS on NVIDIA.
+    if (!fgOff && !dlssGen) {
+      return { disabled: true, offHint: t('Frame Warp with Frame Generation requires DLSS Frame Generation.') }
+    }
+    if (key === 'frame_warp_reach' && !enabled) return { disabled: true }
+  }
   if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
     // A stale preference must always be switchable off. The runtime checks
     // the selected adapter, model signature and driver before collecting guides.
     const enabled = settingValue('neural_rendering') === 'on'
     if (key === 'neural_rendering' && enabled) return { disabled: false }
-    if (!neuralRuntimeId()) {
+    if (state.boot?.platform?.runnerChoices?.length !== 0) {
+      return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
+    }
+    if (state.hardware?.vendorId !== 0x10de || !neuralRenderingGpu(state.hardware.gpu ?? '')) {
       return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
     }
     if (!['default', 'dlss', 'fsr', 'xess'].includes(up)) {
@@ -460,8 +481,7 @@ function renderTitleSettingRow(def: Definition): string {
   } else if (!isRes && titleSwitchOff[def.key]) {
     controlHtml = renderSwitch('title-switch', def.key, def.label, current === 'on', dim.disabled)
   } else if (!isRes && segmentedTitleControls[def.key]) {
-    const segOptions = def.key === 'frame_generation' ? frameGenerationOptions()
-      : def.key === 'frame_warp' ? frameWarpOptions() : segmentedTitleControls[def.key]
+    const segOptions = def.key === 'frame_generation' ? frameGenerationOptions() : segmentedTitleControls[def.key]
     controlHtml = renderSegmentedHtml('setting', def.key, current, segOptions, dim.disabled)
   } else if (!isRes && isBinarySwitchDef(def)) {
     controlHtml = renderSegmentedHtml('setting', def.key, current, automaticSwitchOptions, dim.disabled)
@@ -711,7 +731,6 @@ export {
   formatSliderReadout,
   formatTimestamp,
   frameGenerationOptions,
-  frameWarpOptions,
   getFieldDimState,
   isBulkSetupFix,
   isBusyProcess,

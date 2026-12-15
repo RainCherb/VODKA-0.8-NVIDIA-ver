@@ -30,3 +30,18 @@ test('distinct release roles retain paired build stamps without relying on the u
     assert.ok(source.includes('concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";")'))
   }
 })
+
+test('the displayed launcher version matches both locked Rust packages and the updater', () => {
+  for (const [manifest, lock, name] of [
+    ['../apps/larp/Cargo.toml', '../Cargo.lock', 'larp'],
+    ['src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'larp-launcher'],
+  ]) {
+    assert.equal(read(manifest).match(/^version = "([^"]+)"$/m)?.[1], config.version, manifest)
+    const packages = read(lock).replaceAll('\r\n', '\n').split('[[package]]\n')
+      .filter(pkg => pkg.startsWith('name = "' + name + '"\n'))
+    assert.equal(packages.length, 1, lock)
+    assert.equal(packages[0].match(/^version = "([^"]+)"$/m)?.[1], config.version, lock)
+  }
+  assert.ok(read('src-tauri/src/updater.rs').includes('pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");'))
+  assert.match(read('src/updates.ts'), /const version = state\.boot\.appVersion\b/)
+})

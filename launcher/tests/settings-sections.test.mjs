@@ -62,6 +62,16 @@ test('each editable launcher, title, path and binding setting has exactly one se
   ].sort())
 })
 
+test('Game pairs the experimental rain toggle with its live F10 override', () => {
+  const game = settingsSections(definitions).find(s => s.id === 'game')
+  const toggle = launchFields.find(f => f.key === 'rainFix')
+  assert.equal(toggle.label, 'Rain Fix (Experimental)')
+  assert.equal(toggle.control, 'toggle')
+  assert.ok(game.keys.includes('rainFix'))
+  assert.ok(game.keys.includes('rain_fix'))
+  assert.equal(regular.find(m => m[1] === 'rain_fix')[3], 'Now')
+})
+
 test('percentage sliders round-trip all runtime choices, including irregular steps and 100% defaults', () => {
   assert.deepEqual([...percentageKeys].sort(), ['crowd_density', 'draw_scale', 'panel_scale', 'traffic_density'])
   for (const key of percentageKeys) {

@@ -14,8 +14,10 @@ spec = importlib.util.spec_from_file_location("gate", Path(__file__).parents[1] 
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 PREFIX = b"0123456789ab"
-VERSION = (0, 8, 2)
+VERSION = (0, 8, 3)
 STAMP = PREFIX + b"-20261215052000"
+RUNTIME = b" ".join((gate.LATEWARP_BASE, gate.LATEWARP_PIN, b"nvngx_latewarp.dll"))
+INSTALLER = b"DLSSLATEWARP " + RUNTIME + b"\n"
 
 
 def image(launcher=False, stamp=STAMP, parts=VERSION):
@@ -49,7 +51,10 @@ def image(launcher=False, stamp=STAMP, parts=VERSION):
         put(raw + 0x320, "12s", b".\\D3D12\\")
     role = b"launcher" if launcher else b"runner"
     put(0x700, "250s", gate.MARKER + b"VODKA-ROLE:" + role + b";VODKA-BUILD-ID:" + stamp
-        + b";VODKA-TARGET:x86_64-pc-windows-msvc;0.8.2" + (b"" if launcher else b"VODKA-CPU:x86-64-v3;"))
+        + b";VODKA-TARGET:x86_64-pc-windows-msvc;" + ".".join(map(str, VERSION)).encode()
+        + (b"" if launcher else b"VODKA-CPU:x86-64-v3;"))
+    if launcher:
+        put(0x900, "256s", b"dlss-latewarp " + RUNTIME)
     return bytes(data)
 
 
@@ -69,6 +74,10 @@ class PortableGate(unittest.TestCase):
             "START-RU.txt", "docs/release-rtx-ru.md", "scripts/get-runtimes.ps1",
             "tools/benchmark/Compare-Frames.html", "tools/benchmark/README-RU.txt", "tools/benchmark/compare.py",
         ), b"fixture")
+        self.installer = self.root / "scripts/get-runtimes.ps1"
+        self.installer.parent.mkdir()
+        self.installer.write_bytes(INSTALLER)
+        self.files["scripts/get-runtimes.ps1"] = INSTALLER.replace(b"\n", b"\r\n")
         self.files["vodka.exe"] = image()
         self.files["vodka-launcher.exe"] = image(True)
         self.files["vodka-portable.txt"] = b""
@@ -95,6 +104,21 @@ class PortableGate(unittest.TestCase):
     def test_native_pair(self):
         self.pack()
         self.check()
+
+    def test_both_frame_warp_installers_must_carry_the_reviewed_runtime(self):
+        for name, kind in [("vodka-launcher.exe", "launcher"), ("scripts/get-runtimes.ps1", "script")]:
+            for marker in (gate.LATEWARP_BASE, gate.LATEWARP_PIN, b"nvngx_latewarp.dll"):
+                bad = self.files[name].replace(marker, b"0" * len(marker))
+                with self.subTest(file=name, marker=marker), patch.dict(self.files, {name: bad}):
+                    self.pack()
+                    with self.assertRaisesRegex(ValueError, "Frame Warp " + kind + " catalog"):
+                        self.check()
+
+    def test_changed_runtime_script_rejected_despite_matching_catalog_and_checksums(self):
+        self.files["scripts/get-runtimes.ps1"] += b"unreviewed changes"
+        self.pack()
+        with self.assertRaisesRegex(ValueError, "differs from checkout"):
+            self.check()
 
     def test_outer_digest(self):
         self.pack()
@@ -165,6 +189,8 @@ class PortableGate(unittest.TestCase):
         for name, error in [
             ("docs/BUILD-GNU.txt", "Stale GNU bootstrap"),
             ("WebView2Loader.dll", "Stale GNU bootstrap"),
+            ("dlss/nvngx_latewarp.dll", "Unexpected bundled"),
+            ("nvngx_latewarp.dll", "Unexpected bundled"),
             ("launcher-config.json", "Unexpected bundled"),
             ("data/save", "Unexpected bundled"),
             ("VODKA.EXE", "Duplicated ZIP names"),

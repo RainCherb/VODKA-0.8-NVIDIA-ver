@@ -3,7 +3,7 @@ name: Windows MSVC candidate
 on:
   workflow_dispatch:
   push:
-    branches: [build/msvc-082]
+    branches: [build/msvc-083]
 
 # No PR triggers, upload credentials, publishing or release permissions.
 permissions:
@@ -46,6 +46,7 @@ jobs:
           npm install --global pnpm@11.21.0 --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'pnpm installation failed.' }
           pnpm --version
+          if ($LASTEXITCODE -ne 0) { throw 'pnpm failed to start.' }
       - name: Test release contract and launcher
         run: |
           python -B scripts/tests/test_nvidia_release.py
@@ -61,11 +62,25 @@ jobs:
           }
       - name: Stage only the exact pinned shader set
         run: |
-          $source = Join-Path $env:RUNNER_TEMP 'upstream-v073.zip'
+          $source = Join-Path $env:RUNNER_TEMP 'upstream-v075.zip'
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
-          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.3/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
+          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.5/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
           python -B scripts/stage-upstream-shaders.py $source $pack
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected shader source or payload.' }
+      - name: Verify the optional NVIDIA runtime without loading or packaging it
+        run: ./scripts/tests/test-latewarp-runtime.ps1
+      - name: Test Frame Warp, DLSS-G, overlay and PSO reuse without an RTX
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          # The GPU-only reference test is intentionally marked #[ignore].
+          $tests = cargo test --locked -p larp-gpu --lib -- framewarp:: dlssfg::tests:: streamline::tests:: overlay::perf:: pipeline::manifest::tests:: --test-threads=1 --format pretty
+          $exitCode = $LASTEXITCODE
+          $tests
+          if ($exitCode -ne 0) { throw 'Frame Warp or GPU contract tests failed.' }
+          if (-not ($tests -cmatch '^test framewarp::camera_tests::.* \.\.\. ok$')) {
+            throw 'The Frame Warp camera tests did not run.'
+          }
       - name: Build native MSVC x64 (Fat LTO, one codegen unit) and verify ZIP
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'

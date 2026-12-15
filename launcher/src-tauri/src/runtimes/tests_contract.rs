@@ -9,6 +9,7 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
         ("sdl", "", "archive", "SDL3.dll sdl3-license.txt"),
         ("dlss", "dlss", "files", "nvngx_dlss.dll"),
         ("dlss-rr", "dlss", "files", "nvngx_dlssd.dll"),
+        ("dlss-latewarp", "dlss", "files", "nvngx_latewarp.dll"),
         ("dlss-nr", "dlss", "pinned", "nvngx_dlssnr.dll"),
         (
             "dlss-nr-compat",
@@ -82,6 +83,32 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
     for id in ["", "all", "SDL", "sdl ", "../sdl", "unknown"] {
         assert!(lookup(id).is_err(), "{id}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn latewarp_install_is_pinned_and_rejects_bad_bytes_before_replacing_a_dll() {
+    let package = lookup("dlss-latewarp").unwrap();
+    let Source::Files { base } = package.source else { panic!("expected a direct download") };
+    assert_eq!(base, "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7");
+    assert_eq!(package.folder, "dlss");
+    assert_eq!(package.members.len(), 1);
+    let member = &package.members[0];
+    assert_eq!(member.name, "nvngx_latewarp.dll");
+    assert_eq!(member.sha256, "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2");
+    assert_eq!(member.size_limit(), LATEWARP_LIMIT);
+    assert_eq!(package.download_limit(), LATEWARP_LIMIT);
+    let temp = tempfile::tempdir().unwrap();
+    let (dir, _guard) = prepare_dir(temp.path(), package).unwrap();
+    assert!(fs::rename(&dir, temp.path().join("moved")).is_err());
+    let original = dir.join(member.name);
+    fs::write(&original, b"user copy").unwrap();
+    let bad = stage(&b"bad data"[..], &dir, member).unwrap_err();
+    assert!(bad.to_string().contains("SHA-256 mismatch"));
+    let huge = std::io::repeat(0).take(LATEWARP_LIMIT + 1);
+    assert!(stage(huge, &dir, member).unwrap_err().to_string().contains("size limit"));
+    assert_eq!(fs::read(original).unwrap(), b"user copy");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
 
 #[cfg(windows)]
