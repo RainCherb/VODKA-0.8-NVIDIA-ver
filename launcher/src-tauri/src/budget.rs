@@ -1,4 +1,4 @@
-//! Approximate graphics memory in hundredths of a GB, matching src/budget.ts.
+//! Approximate graphics memory in hundredths of a GiB, matching src/budget.ts.
 //! Unlike the overlay advisor's output steps, the launcher interpolates by pixel
 //! count for ultrawides and adds 0.15/0.30/0.45 GB for DLSS Quality/Ultra Quality/Native.
 //! This is advice only. Never change launch behavior or the player's FPS cap.
@@ -163,7 +163,17 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
     }
 
     let total = (hw.vram_bytes.unwrap_or_default() as f64 * 100.0 / 1_073_741_824.0).round() as u64;
-    let budget = (total * 88 + 50) / 100;
+    // Mirror the launcher estimate. A lower --card-budget (MiB) wins, but
+    // unknown hardware is not a measured zero-byte budget.
+    let suggested = (total * 88 + 50) / 100;
+    let limit = opt.card_budget.unwrap_or_default();
+    let budget = if limit > 0 {
+        let requested = limit.saturating_mul(100).saturating_add(512) / 1024;
+        suggested.min(requested.max(1))
+    } else {
+        suggested
+    };
+    let capped = budget < suggested;
     let over = budget > 0 && estimate >= budget;
     let tight = budget > 0 && estimate + TIGHT_MARGIN >= budget;
     let mut flagged_controls = Vec::new();
@@ -175,17 +185,28 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
                 .map(|s| s.id)
                 .filter(|&id| id != "console" || x),
         );
+        if capped {
+            flagged_controls.push("cardBudget");
+        }
+        let (key, value) = if over && capped {
+            (
+                "Estimated use reaches your video memory limit ({0} MiB). Check Advanced.",
+                limit.to_string(),
+            )
+        } else if over {
+            (
+                "Estimated use reaches 88% of VRAM ({0} GiB). This is a guideline, not a limit.",
+                gb(budget).to_string(),
+            )
+        } else {
+            (
+                "At most {0} GiB below the target.",
+                gb(TIGHT_MARGIN).to_string(),
+            )
+        };
         reasons.push(Reason {
-            key: if over {
-                "Estimated VRAM use meets or exceeds the usable budget of {0} GB."
-            } else {
-                "At most {0} GB of VRAM headroom."
-            },
-            params: vec![if over {
-                gb(budget).to_string()
-            } else {
-                gb(TIGHT_MARGIN).to_string()
-            }],
+            key,
+            params: vec![value],
         });
     }
     // RR uses its own model. A forced INT8 model takes precedence over the SR preset.
@@ -273,6 +294,12 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
         actions.push(TrimAction { key, value });
         updated = Some(measure(hw, &next, &values));
     }
+    // Do not suggest a graphics downgrade that still misses the manual limit.
+    if updated.as_ref().unwrap_or(&fit).verdict == "over"
+        && fit.flagged_controls.contains(&"cardBudget")
+    {
+        actions.clear();
+    }
     ConfigFit {
         trim_actions: actions,
         ..fit
@@ -297,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_launcher_cases() {
+    fn v086_shared_launcher_cases() {
         let cases: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../tests/budget-cases.json")).unwrap();
         for case in cases {

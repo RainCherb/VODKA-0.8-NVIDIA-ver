@@ -14,7 +14,7 @@ fn hardware_fixture() -> hardware::Hardware {
 }
 
 #[test]
-fn fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
+fn v086_fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
     let temp = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     config.paths.data_dir = temp.path().join("data");
@@ -43,7 +43,7 @@ fn fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
         .lines()
         .find(|line| line.starts_with("Config fit: over"))
         .unwrap();
-    assert!(stamp.contains("7.04 GB usable on 8 GB ampere"));
+    assert!(stamp.contains("7.04 GiB target on 8 GiB ampere"));
     assert!(stamp.contains("ray_reconstruction, frame_generation=2x"));
     assert!(stamp.contains("resolution=default"));
     assert!(!stamp.contains("dlss_preset=M"));
@@ -54,6 +54,11 @@ fn fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
     let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(parsed["configFit"]["verdict"], "over");
     hw.vram_bytes = Some(16 << 30);
+    config.launch.card_budget = Some(4096);
+    let capped = build(&config, &hw);
+    assert!(capped.contains("4 GiB target on 16 GiB ampere"));
+    assert!(capped.contains("card_budget=4096 MiB"));
+    config.launch.card_budget = None;
     let fits = build(&config, &hw);
     assert!(!fits.contains("Config fit:"));
     assert!(fits.contains("\"verdict\":\"fits\""));

@@ -75,15 +75,25 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
     effective === 'quality' ? 15 : effective === 'ultra quality' ? 30 : effective === 'native' ? 45 : 0, 'feature')
 
   const total = Math.round((hw?.vramBytes ?? 0) * 100 / 2 ** 30)
-  const budget = Math.round(total * 88 / 100)
+  // This is a conservative estimate, not the live DXGI budget. The runtime
+  // honors a lower --card-budget in MiB; --stream-budget is a different pool.
+  const suggested = Math.round(total * 88 / 100)
+  const limit = launch.cardBudget ?? 0
+  const requested = Number.isSafeInteger(limit) && limit > 0 ? Math.max(1, Math.round(limit * 100 / 1024)) : suggested
+  const budget = Math.min(suggested, requested)
+  const capped = budget < suggested
   const over = budget > 0 && estimate >= budget
   const tight = budget > 0 && estimate + tightMargin >= budget
   const flagged_controls: string[] = []
   const reasons: Reason[] = []
   if (tight) {
     flagged_controls.push(...segments.map(s => s.id).filter(id => id !== 'console' || x))
-    reasons.push({
-      key: over ? 'Estimated VRAM use meets or exceeds the usable budget of {0} GB.' : 'At most {0} GB of VRAM headroom.',
+    if (capped) flagged_controls.push('cardBudget')
+    reasons.push(over && capped ? {
+      key: 'Estimated use reaches your video memory limit ({0} MiB). Check Advanced.',
+      params: [String(limit)],
+    } : {
+      key: over ? 'Estimated use reaches 88% of VRAM ({0} GiB). This is a guideline, not a limit.' : 'At most {0} GiB below the target.',
       params: [String((over ? budget : tightMargin) / 100)],
     })
   }
@@ -119,6 +129,9 @@ export function evaluateConfigFit(hw: Hardware | undefined, config: Config, sett
     fit.trim_actions.push({ key, value })
     current = measure(hw, launch, values, !!config.linux)
   }
+  // A mistaken MiB entry can be smaller than the base game. Never offer to
+  // reduce graphics if even all available changes cannot meet that cap.
+  if (current.verdict === 'over' && fit.flagged_controls.includes('cardBudget')) fit.trim_actions = []
   return fit
 }
 
@@ -139,9 +152,9 @@ export function trimEdits(config: Config, settings: Values, actions: TrimAction[
 }
 
 export function fitSignature(hw: Hardware | undefined, config: Config, values: Values): string {
-  const { console, resolution, dlssPreset, dlssInt8 } = config.launch
+  const { console, resolution, dlssPreset, dlssInt8, cardBudget } = config.launch
   const keys = ['upscaler', 'upscaler_mode', 'frame_generator', 'frame_generation', 'ray_reconstruction', 'neural_rendering', 'frame_warp']
   const effective: Values = { ...values, ...config.linux?.pins }
   return JSON.stringify([hw?.arch, hw?.vendorId, hw?.vramBytes, console, resolution, dlssPreset, dlssInt8,
-    ...keys.map(key => effective[key] ?? 'default')])
+    ...keys.map(key => effective[key] ?? 'default'), ...(cardBudget ? [cardBudget] : [])])
 }

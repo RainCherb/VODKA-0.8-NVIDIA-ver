@@ -85,6 +85,29 @@ try {
     if ($usage -cnotmatch '(?m)^Usage: vodka(?:\.exe)? ' -or $usage -cnotmatch '(?m)^\s+run\s') {
         throw 'The packaged CLI does not advertise the run command.'
     }
+    # Exercise the actual user-facing verifier on this disposable extraction,
+    # after all native probes. Never edit the ZIP or the staged release files.
+    $manifest = Join-Path $unpacked 'SHA256SUMS.txt'
+    $lines = [IO.File]::ReadAllLines($manifest)
+    [IO.File]::WriteAllLines($manifest, [string[]]($lines -cnotlike '*  licenses/Archivo-OFL.txt'), [Text.Encoding]::ASCII)
+    try {
+        & $check -HashesOnly
+        throw 'Verification accepted a truncated list of managed files.'
+    } catch {
+        if ($_.Exception.Message -cne 'Entry absent: licenses/Archivo-OFL.txt') { throw }
+    }
+    $line = ($lines -clike '*  shader-replace/*.dxil')[0]
+    $shader = Join-Path $unpacked $line.Substring(66)
+    [IO.File]::WriteAllText($shader, 'fixture')
+    $new = (Get-FileHash -LiteralPath $shader -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lines[[Array]::IndexOf($lines, $line)] = $new + $line.Substring(64)
+    [IO.File]::WriteAllLines($manifest, $lines, [Text.Encoding]::ASCII)
+    try {
+        & $check -HashesOnly
+        throw 'Verification accepted a wrong shader with updated file hashes.'
+    } catch {
+        if ($_.Exception.Message -cne 'Shader pack fingerprint mismatch.') { throw }
+    }
     Write-Output "MSVC portable smoke test passed: $reported. No game launched."
 } finally {
     Remove-Item -LiteralPath $unpacked -Recurse -Force

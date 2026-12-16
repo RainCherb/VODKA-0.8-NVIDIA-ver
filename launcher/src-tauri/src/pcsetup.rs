@@ -679,8 +679,13 @@ mod tests {
     }
 
     #[test]
-    fn only_explicitly_disabled_hags_offers_an_admin_fix() {
+    fn v086_only_explicitly_disabled_hags_offers_an_admin_fix() {
         let on = hags_check(Some(2));
+        assert!(on.detail.contains("not verified") && on.detail.contains("Restart Windows"));
+        assert_eq!(nvprofile_check(Some(0)).detail, "NVIDIA shader cache profile applied.");
+        let needs_admin = nvprofile_check(Some(2));
+        assert!(needs_admin.admin && needs_admin.detail.contains("administrator rights"));
+        assert!(!needs_admin.detail.contains("512"));
         assert_eq!((on.status, on.fix), (Status::Ok, None));
         let off = hags_check(Some(1));
         assert_eq!((off.status, off.fix), (Status::Warn, Some("Turn on")));

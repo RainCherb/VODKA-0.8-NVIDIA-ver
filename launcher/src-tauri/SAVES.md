@@ -18,11 +18,11 @@ Cleanup skips older-format backups and directories with missing or invalid
 records. Browsing the list never triggers cleanup.
 
 Manual backups and launcher updates copy into a temporary directory on the
-save volume. Updates take a snapshot after package verification, before
-installing files. An absent active tree requires no backup. If the title
-folder or the active saves folder is a symlink or junction, the updater
-displays a warning and continues without reading, backing up, or pruning
-that shared tree. Back up shared saves separately. Other backup failures
+save volume. Updates verify the package and acquire the installation lock
+before taking a snapshot or replacing files. An absent active tree requires no
+backup. If any directory in the path to the active tree is a symlink or
+junction, the updater warns and continues without reading, backing up, or
+pruning that shared tree. Back up shared saves separately. Other backup failures
 (including links inside a real save tree) still stop installation. Manual
 backup, import and restore continue to reject a linked active saves folder.
 
@@ -41,8 +41,10 @@ seconds. Treat labels, paths and reasons as plain text. Pass the preview
 unchanged to `importSaves` after confirmation. It compares the current and
 staged inventories again before swapping. Slot identity includes the profile,
 title and container name, across both legacy and versioned formats. The
-import retains other live story slots and takes non-story data from the
-source. Restore replaces the entire tree. Keep the returned backup ID for
+import retains other live story slots and the local Player container for
+each profile and title that omits it. Explicit incoming Player data
+(including a committed deletion) wins without mixing versions. Restore
+replaces the entire tree. Keep the returned backup ID for
 undo. A null ID means there was no previous tree.
 
 The pre-redesign `import_saves` command still replaces the entire tree and

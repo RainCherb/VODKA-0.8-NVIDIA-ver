@@ -9,6 +9,18 @@ pub struct ShaderPackAudit {
     pub foreign_dxil: usize,
     pub has_victory_marker: bool,
     pub is_source_tree: bool,
+    has_compiled_shader: bool,
+}
+
+pub(crate) const INVALID_OVERRIDE: &str = "No compiled VODKA shaders found in the selected folder. In Advanced, clear Shader Replacements Folder to use the bundled pack or select a matching pack.";
+
+pub(crate) const SOURCE_FOLDER: &str =
+    "A shader source folder cannot be cleaned. Check the shader path in Advanced.";
+
+impl ShaderPackAudit {
+    pub(crate) fn invalid_override(&self, config: &Config, root: &Path) -> bool {
+        !self.has_compiled_shader && !uses_bundled_pack(config, &root.join("shader-replace"))
+    }
 }
 
 /// Resolves the active `shader-replace` directory the same way `process.rs` does.
@@ -52,28 +64,33 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     let Ok(entries) = fs::read_dir(dir) else {
         return audit;
     };
-    let files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    // Dev checkouts pointing directly at `shaders/replace` contain `.hlsl` sources.
-    if files.iter().any(|p| {
-        p.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("hlsl"))
-    }) {
-        audit.is_source_tree = true;
-        audit.vodka_files = files.len();
-        return audit;
-    }
     audit.missing.extend(RELEASE_SHADERS.iter().copied());
-    for path in files {
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = path.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        // Never offer cleanup in a source tree. HLSL, orphaned sidecars
+        // and empty DXIL files cannot by themselves be used by the runtime.
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("hlsl"))
+        {
+            audit.is_source_tree = true;
+        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         let lower = name.to_ascii_lowercase();
         if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
             audit.vodka_files += 1;
+            if name.ends_with(".dxil")
+                && meta.len() > 0
+                && RELEASE_SHADERS.binary_search(&name).is_ok()
+            {
+                audit.has_compiled_shader = true;
+            }
             audit.missing.remove(name);
         } else if lower == ".shader-pack-version" || release_shader_name(&lower) {
             if lower == ".shader-pack-version" {
@@ -96,7 +113,9 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            if crate::platform::WRAPPED {
+            if !uses_bundled_pack(config, &root.join("shader-replace")) {
+                INVALID_OVERRIDE
+            } else if crate::platform::WRAPPED {
                 "Missing shader-replace folder. Extract the complete Linux archive or select a shader folder."
             } else {
                 "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder."
@@ -104,6 +123,9 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         );
     };
     let audit = audit_shader_replace(&dir);
+    if audit.invalid_override(config, root) {
+        return Check::new("shaders", title, Status::Bad, INVALID_OVERRIDE);
+    }
     if !audit.foreign_files.is_empty() {
         let n = audit.foreign_files.len();
         let detail = if audit.has_victory_marker {
@@ -125,13 +147,14 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         } else {
             Status::Warn
         };
-        return Check::new("shaders", title, status, detail).fix(
-            "Remove foreign shaders",
-            false,
-            false,
-        );
+        let check = Check::new("shaders", title, status, detail);
+        return if audit.is_source_tree {
+            check
+        } else {
+            check.fix("Remove foreign shaders", false, false)
+        };
     }
-    if audit.vodka_files == 0 && !audit.is_source_tree {
+    if !audit.has_compiled_shader {
         return Check::new(
             "shaders",
             title,
@@ -143,10 +166,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             },
         );
     }
-    if uses_bundled_pack(config, &root.join("shader-replace"))
-        && !audit.is_source_tree
-        && !audit.missing.is_empty()
-    {
+    if uses_bundled_pack(config, &root.join("shader-replace")) && !audit.missing.is_empty() {
         let missing = audit.missing.len();
         let names = audit.missing.into_iter().collect::<Vec<_>>().join(", ");
         return Check::new(
@@ -173,6 +193,8 @@ pub(crate) fn clean_shaders(config: &Config, root: &Path) -> Result<String> {
     let dir = resolve_shader_replace_dir(config, root)
         .context("Could not find the shader-replace folder to clean.")?;
     let audit = audit_shader_replace(&dir);
+    anyhow::ensure!(!audit.invalid_override(config, root), "{INVALID_OVERRIDE}");
+    anyhow::ensure!(!audit.is_source_tree, "{SOURCE_FOLDER}");
     let mut removed = 0usize;
     for file in &audit.foreign_files {
         fs::remove_file(file)
@@ -193,6 +215,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v086_custom_shader_diagnostics() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let bundled = root.join("shader-replace");
+        fs::create_dir(&bundled).unwrap();
+        let custom = root.join("custom");
+        let mut cfg = Config::default();
+        cfg.paths.shader_replace = custom.clone();
+        let bad = || {
+            let check = check_shader_replace(&cfg, root);
+            assert_eq!(check.status, Status::Bad);
+            assert_eq!(check.detail, INVALID_OVERRIDE);
+            assert!(check.fix.is_none());
+        };
+        bad();
+        fs::create_dir(&custom).unwrap();
+        bad();
+        let active = RELEASE_SHADERS
+            .iter()
+            .find(|n| n.ends_with(".dxil"))
+            .unwrap();
+        for file in [
+            "cache.bin",
+            "test.hlsl",
+            "2dc364df5d3278b8.compute.cbvs",
+            "6697dff15287e544.compute.dxil",
+        ] {
+            fs::write(custom.join(file), b"keep").unwrap();
+            bad();
+        }
+        fs::write(custom.join(active), b"").unwrap();
+        bad();
+        fs::write(custom.join(active), b"fixture").unwrap();
+        assert_eq!(check_shader_replace(&cfg, root).status, Status::Ok);
+        let marker = custom.join(".shader-pack-version");
+        fs::write(&marker, b"keep").unwrap();
+        let mixed = check_shader_replace(&cfg, root);
+        assert!(mixed.status == Status::Bad && mixed.fix.is_none());
+        assert!(clean_shaders(&cfg, root).is_err());
+        assert_eq!(fs::read(marker).unwrap(), b"keep");
+        cfg.paths.shader_replace = bundled;
+        let explicit = check_shader_replace(&cfg, root);
+        assert!(explicit.detail.contains("archive"));
+        cfg.paths.shader_replace.clear();
+        assert_eq!(check_shader_replace(&cfg, root).detail, explicit.detail);
+    }
+
+    #[test]
     fn promoted_sidecars_are_required_and_survive_cleanup() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
@@ -210,7 +280,10 @@ mod tests {
             fs::write(&foreign, b"foreign").unwrap();
             assert_eq!(audit_shader_replace(&dir).foreign_files, [foreign]);
             clean_shaders(&config, temp.path()).unwrap();
-            assert_eq!(check_shader_replace(&config, temp.path()).status, Status::Ok);
+            assert_eq!(
+                check_shader_replace(&config, temp.path()).status,
+                Status::Ok
+            );
             fs::remove_file(dir.join(&name)).unwrap();
             let check = check_shader_replace(&config, temp.path());
             assert_eq!(check.status, Status::Warn);
@@ -243,7 +316,11 @@ mod tests {
         assert!(missing.iter().any(|name| name.starts_with(stem)));
         let listed = format!("Missing files: {}.", missing.join(", "));
         assert!(check.detail.contains(&listed), "{}", check.detail);
-        assert!(check.detail.contains("were not restored"), "{}", check.detail);
+        assert!(
+            check.detail.contains("were not restored"),
+            "{}",
+            check.detail
+        );
     }
 
     #[test]

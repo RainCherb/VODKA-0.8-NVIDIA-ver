@@ -210,7 +210,7 @@ fn previous_owner(dir: &Path, old: &Path, restart: Option<&str>) -> Result<Optio
 }
 
 #[cfg(any(windows, test))]
-fn legacy_version(tag: &str) -> bool {
+pub(crate) fn legacy_version(tag: &str) -> bool {
     matches!(tag, "v0.8.0" | "v0.8.1" | "v0.8.2" | "v0.8.3" | "v0.8.4")
 }
 

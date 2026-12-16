@@ -13,8 +13,11 @@ const UI_SCALE_CHOICES: [string, string][] = [
 ]
 
 let appliedZoom = 0
+let zoomRequest = 0
+let sessionScale: string | undefined
 
 function readUiScale(): string {
+  if (sessionScale !== undefined) return sessionScale
   try {
     const value = localStorage.getItem(UI_SCALE_KEY)
     return value && UI_SCALE_CHOICES.some(([v]) => v === value) ? value : 'auto'
@@ -24,6 +27,9 @@ function readUiScale(): string {
 }
 
 function writeUiScale(value: string): void {
+  if (!UI_SCALE_CHOICES.some(([key]) => key === value)) return
+  sessionScale = value
+  ++zoomRequest
   try {
     localStorage.setItem(UI_SCALE_KEY, value)
   } catch {
@@ -43,15 +49,17 @@ async function autoUiZoom(): Promise<number> {
 }
 
 async function applyUiScale(): Promise<void> {
+  // A slow Auto DPI/size request must not undo a later resize or manual choice.
+  const request = ++zoomRequest
   const pref = readUiScale()
   const zoom = pref === 'auto' ? await autoUiZoom() : Number(pref)
-  if (!Number.isFinite(zoom) || Math.abs(zoom - appliedZoom) < 0.001) return
+  if (request !== zoomRequest || !Number.isFinite(zoom) || Math.abs(zoom - appliedZoom) < 0.001) return
   appliedZoom = zoom
   try {
     await getCurrentWebview().setZoom(zoom)
   } catch {
     // outside Tauri (vite dev in a browser): CSS zoom is close enough
-    document.documentElement.style.zoom = String(zoom)
+    if (zoom === appliedZoom) document.documentElement.style.zoom = String(zoom)
   }
 }
 

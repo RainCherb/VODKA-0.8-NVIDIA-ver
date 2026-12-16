@@ -60,7 +60,7 @@ export function renderFitBar(fit: ConfigFit): string {
     `<span style="${shade(index)}">${tx(part.labelKey)} <bdi>${number(part.gb)}</bdi></span>`).join('')
   return `<div class="fit-meter ${fit.verdict}">
     <div class="fit-summary"><strong>${tx('Approx. VRAM fit')}</strong>
-      <span>${tx('{0} / {1} GB usable', number(fit.estimated_gb), number(fit.budget_gb))}</span>
+      <span>${tx('{0} GiB estimated · {1} GiB target · {2} GiB installed', number(fit.estimated_gb), number(fit.budget_gb), number(fit.total_vram_gb))}</span>
     </div>
     <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}</div>
     <div class="fit-legend">${legend}</div>

@@ -255,8 +255,13 @@ fn report(
             if fit.flagged_controls.contains(&"dlssInt8") {
                 active.push(format!("dlss_int8={}", opt.dlss_int8));
             }
+            if fit.flagged_controls.contains(&"cardBudget")
+                && let Some(limit) = opt.card_budget
+            {
+                active.push(format!("card_budget={limit} MiB"));
+            }
             let memory = format!(
-                "est. {} / {} GB usable on {} GB",
+                "est. {} / {} GiB target on {} GiB",
                 fit.estimated_gb, fit.budget_gb, fit.total_vram_gb
             );
             let _ = writeln!(

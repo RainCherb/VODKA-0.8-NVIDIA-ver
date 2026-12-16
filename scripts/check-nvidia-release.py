@@ -27,6 +27,26 @@ LATEWARP_BASE = b"https://github.com/skuza-oss/vodka-runtimes/releases/download/
 LATEWARP_PIN = b"4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2"
 
 
+# Native packages have a closed set of copied text files. Check against the
+# revision we intend to release, not just a manifest from that same ZIP.
+PORTABLE_SOURCES = {
+    **{path: path for path in (
+        "LICENSE", "README.md", "CHANGELOG.md", "docs/release-rtx-ru.md", "scripts/get-runtimes.ps1",
+        "tools/benchmark/Compare-Frames.html", "tools/benchmark/README-RU.txt", "tools/benchmark/compare.py",
+        "linux/run.sh", "linux/setup.sh", "linux/common.sh", "linux/README.md",
+    )},
+    "START-RU.txt": "docs/START-RU.txt",
+    "Verify-Portable.ps1": "scripts/Verify-Portable.ps1",
+    "Check-Running.ps1": "scripts/Check-Running.ps1",
+    "licenses/Archivo-OFL.txt": "launcher/src/fonts/OFL.txt",
+    "licenses/D3D12MA-LICENSE.txt": "crates/larp-gpu/d3d12ma/LICENSE.txt",
+    "licenses/D3D12MA-NOTICES.txt": "crates/larp-gpu/d3d12ma/NOTICES.txt",
+    "licenses/VI-Ultrawide-CREDITS.txt": "crates/larp-ultrawide/CREDITS.txt",
+    "licenses/Opus-COPYING.txt": "third-party/opus-1.5.2/COPYING",
+    "licenses/libdeflate-COPYING.txt": "third-party/libdeflate-1.27/COPYING",
+}
+
+
 def require(value, message):
     if not value:
         raise ValueError(message)
@@ -52,6 +72,7 @@ def repository(name, tag):
     parts = tuple(map(int, version.split(".")))
     require(parts >= (0, 8, 0) and max(parts) <= 65535, "Unsupported tag")
     head = git("rev-parse", "HEAD")
+    require(os.getenv("GITHUB_SHA", head) == head, "Checkout does not match the workflow commit")
     if git("tag", "--list", tag):
         require(git("rev-parse", f"refs/tags/{tag}^{{commit}}") == head, "Tag is not at HEAD")
     require(not git("status", "--porcelain", "--untracked-files=normal"), "Build from a clean checkout")
@@ -64,6 +85,9 @@ def repository(name, tag):
         require(json.loads((ROOT / path).read_bytes())["version"] == version, path)
     heading = re.search(r"^## (\d\S*)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
     require(heading and heading[1] == version, "CHANGELOG.md version mismatch")
+    if parts >= (0, 8, 5):
+        start = (ROOT / "docs/START-RU.txt").read_text(encoding="utf-8")
+        require(start.startswith(f"VODKA {tag} - NVIDIA ver."), "START-RU.txt version mismatch")
     return head[:12].encode(), parts
 
 
@@ -196,6 +220,24 @@ def check_latewarp(launcher, script):
             "Packaged runtime installer differs from checkout")
 
 
+def check_native_payload(z, names):
+    shaders = {n for n in names if n.startswith("shader-replace/")}
+    expected = PORTABLE_SOURCES.keys() | {"vodka.exe", "vodka-launcher.exe", "vodka-portable.txt", SUMS}
+    require(expected <= names, f"Missing portable files: {sorted(expected - names)}")
+    require(names - shaders == expected, f"Unexpected bundled files: {sorted(names - shaders - expected)}")
+    require(len(shaders) == 182 and sum(n.endswith(".dxil") for n in shaders) == 96,
+            "Expected 96 DXIL files and 86 shader metadata files")
+    for name, path in PORTABLE_SOURCES.items():
+        source = (ROOT / path).read_bytes()
+        data = z.read(name)
+        # Git may use CRLF on the Windows builder but LF on a release reviewer.
+        # Shell scripts are pinned to LF by .gitattributes and must run as-is.
+        if not name.endswith(".sh"):
+            source = source.replace(b"\r\n", b"\n")
+            data = data.replace(b"\r\n", b"\n")
+        require(data and data == source, f"Packaged {name} differs from checkout")
+
+
 def check(dist, prefix, parts):
     path = dist / ARCHIVE
     sums = dist / SUMS
@@ -250,6 +292,8 @@ def check(dist, prefix, parts):
         require(executable(launcher, 2, prefix, parts) == stamp, "Launcher and core do not match")
         if parts >= (0, 8, 3):
             check_latewarp(launcher, z.read("scripts/get-runtimes.ps1"))
+        if parts >= (0, 8, 5):
+            check_native_payload(z, names)
         print(f"PASS {REPO} {stamp.decode()}, {len(info)} files, SHA-256 {outer}")
 
 

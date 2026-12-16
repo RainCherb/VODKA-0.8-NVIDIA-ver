@@ -154,19 +154,60 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
-    static CREATED_SAVE_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = CREATED_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match super::created::save() {
-        Some(Ok((new, listed))) if new > 0 => {
-            tracing::debug!(new, listed, "pipeline creations: listed for the next start")
-        }
-        Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
-        _ => {}
+    static SAVES: Mutex<[Checkpoint; 2]> = Mutex::new([Checkpoint::NEW; 2]);
+    let mut saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((new, listed)) = saves[0].report("creations", super::created::save())
+        && new > 0
+    {
+        tracing::debug!(new, listed, "pipeline creations: listed for the next start");
     }
-    match super::manifest::flush() {
-        Some(Ok(entries)) => tracing::debug!(entries, "pipeline warm manifest: saved for the next start"),
-        Some(Err(e)) => tracing::warn!(error = %e, "pipeline warm manifest: not saved"),
-        None => {}
+    if let Some(entries) = saves[1].report("warm manifest", super::manifest::flush()) {
+        tracing::debug!(entries, "pipeline warm manifest: saved for the next start");
+    }
+}
+
+// Keep retrying both checkpoints independently. Warn on the first failure
+// and on a change of cause, not every twenty seconds (skuza-oss/vodka#3286).
+struct Checkpoint {
+    failures: u64,
+    reason: Option<std::io::ErrorKind>,
+}
+
+impl Checkpoint {
+    const NEW: Self = Self { failures: 0, reason: None };
+
+    fn note_failure(&mut self, error: &std::io::Error) -> bool {
+        use std::io::ErrorKind;
+        use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL};
+        let kind = match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL) => ErrorKind::StorageFull,
+            _ => error.kind(),
+        };
+        self.failures = self.failures.saturating_add(1);
+        self.reason.replace(kind) != Some(kind)
+    }
+
+    fn report<T>(&mut self, cache: &'static str, attempt: Option<std::io::Result<T>>) -> Option<T> {
+        // No changes to persist is not evidence that the drive recovered.
+        match attempt? {
+            Ok(value) => {
+                if self.failures != 0 {
+                    tracing::info!(cache, failures = self.failures, "pipeline cache: saving again");
+                    *self = Self::NEW;
+                }
+                Some(value)
+            }
+            Err(error) => {
+                if !self.note_failure(&error) {
+                    tracing::debug!(cache, %error, failures = self.failures, "pipeline cache: save still failing");
+                } else if self.reason == Some(std::io::ErrorKind::StorageFull) {
+                    tracing::warn!(cache, %error, "pipeline cache: drive full; free space or move LARP_CACHE_DIR. Unsaved pipelines may recompile on the next launch");
+                } else {
+                    tracing::warn!(cache, %error, "pipeline cache: checkpoint not saved; will retry");
+                }
+                None
+            }
+        }
     }
 }
 
@@ -1489,6 +1530,40 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v086_cache_save_warns_again_when_the_drive_fills_or_recovers() {
+        use std::io::{Error, ErrorKind};
+        let mut checkpoint = Checkpoint::NEW;
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        assert!(checkpoint.note_failure(&denied));
+        assert!(!checkpoint.note_failure(&denied));
+        assert!(checkpoint.note_failure(&Error::from_raw_os_error(112)));
+        assert_eq!(checkpoint.reason, Some(ErrorKind::StorageFull));
+        assert!(!checkpoint.note_failure(&Error::from_raw_os_error(39)));
+        assert!(!checkpoint.note_failure(&Error::from(ErrorKind::StorageFull)));
+        assert_eq!(checkpoint.report::<usize>("test", None), None);
+        assert_eq!(checkpoint.failures, 5);
+        assert_eq!(checkpoint.report("test", Some(Ok(7))), Some(7));
+        assert_eq!(checkpoint.failures, 0);
+        assert!(checkpoint.note_failure(&Error::from_raw_os_error(39)));
+    }
+
+    #[test]
+    fn v086_cache_save_does_not_mix_manifest_and_creation_outcomes() {
+        let mut saves = [Checkpoint::NEW; 2];
+        let failure = || Some(Err::<usize, _>(std::io::Error::from_raw_os_error(112)));
+        for _ in 0..10 {
+            assert_eq!(saves[0].report("creations", failure()), None);
+            assert_eq!(saves[1].report("warm manifest", Some(Ok(0))), Some(0));
+        }
+        assert_eq!(saves[0].failures, 10);
+        assert_eq!(saves[1].failures, 0);
+        assert_eq!(saves[1].report("warm manifest", failure()), None);
+        assert_eq!(saves[0].report("creations", Some(Ok(0))), Some(0));
+        assert_eq!(saves[0].failures, 0);
+        assert_eq!(saves[1].failures, 1);
+    }
 
     #[test]
     fn cache_summary_reads_cumulative_counters_without_resetting() {

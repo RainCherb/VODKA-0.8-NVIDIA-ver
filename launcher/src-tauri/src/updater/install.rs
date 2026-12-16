@@ -513,21 +513,11 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
         "Select the VODKA executable (vodka.exe)"
     );
     crate::config::validate_path("larpExe", &core)?;
-    let file = base.join("launcher-config.json");
-    let saved = if file.try_exists()? {
-        let bytes = fs::read(&file)?;
-        // Earlier launchers read the raw JSON. A BOM makes them fall back
-        // to first-run paths, potentially selecting the wrong game saves.
-        ensure!(
-            !bytes.starts_with(b"\xef\xbb\xbf"),
-            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen VODKA, then retry the rollback."
-        );
-        let cfg: Config = serde_json::from_slice(&bytes)
-            .with_context(|| format!("Reading {}", file.display()))?;
-        cfg.paths.larp_exe
-    } else {
-        PathBuf::new()
-    };
+    // The paired NVIDIA releases understand a UTF-8 BOM, including v0.8.0
+    // (the first supported rollback). Do not demand a configuration rewrite.
+    let saved = Config::read_saved(base)?
+        .map(|config| config.paths.larp_exe)
+        .unwrap_or_default();
     // With no saved path only the adjacent runner is implied. In particular,
     // losing a previously verified external selection must cancel the install.
     let expected = if saved.as_os_str().is_empty() {
@@ -610,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_targets_the_configured_core_without_migrating_settings() {
+    fn v086_rollback_reads_bom_profile_without_migrating_it() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let current = base.join("vodka-launcher.exe");
@@ -634,11 +624,6 @@ mod tests {
         )
         .unwrap();
         fs::write(&file, &before).unwrap();
-        let err = rollback_root(base, &current, &chosen).unwrap_err();
-        assert!(err.to_string().contains("reopen VODKA"));
-        assert_eq!(fs::read(&file).unwrap(), before);
-        let before = &before[3..];
-        fs::write(&file, before).unwrap();
         assert_eq!(
             rollback_root(base, &current, &chosen).unwrap(),
             base.join("separate")
@@ -746,7 +731,7 @@ mod tests {
         let bytes = history::fixture_exe(false, &tag);
         fs::write(&core, &bytes).unwrap();
         fs::write(&current, history::fixture_exe(true, &tag)).unwrap();
-        let target = UpdateTarget { base, current: &current, selected: &core, rollback: false };
+        let target = UpdateTarget { base, current: &current, selected: &core, rollback: None };
         assert_eq!(target.standalone_root().unwrap(), base.canonicalize().unwrap());
         assert!(UpdateTarget { selected: Path::new(""), ..target }.standalone_root().is_ok());
         let external = base.join("other/vodka.exe");

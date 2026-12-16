@@ -3,6 +3,7 @@ import io
 import csv
 import json
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,11 @@ def capture(intervals, metric="MsBetweenPresents", sep=",", pid=42, chain="0x1",
 def displayed(rows):
     return ("Application,ProcessID,SwapChainAddress,MsBetweenPresents,DisplayedTime\n"
             + "".join(f"vodka.exe,42,0x1,{app},{shown}\n" for app, shown in rows))
+
+
+def changed(rows):
+    return ("Application,ProcessID,SwapChainAddress,MsBetweenPresents,MsBetweenDisplayChange,MsBetweenAppStart\n"
+            + "".join(f"vodka.exe,42,0x1,{app},{shown},40\n" for app, shown in rows))
 
 
 def busy(rows):
@@ -171,6 +177,74 @@ class BenchTests(unittest.TestCase):
         self.assertAlmostEqual(m["time50"], 210 * 60 / m["seconds"])
         self.assertAlmostEqual(m["episode_rate50"], 2 * 60 / m["seconds"])
 
+    def test_pacing_uses_adjacent_pairs_before_sorting(self):
+        even = compare.stats([10] * 100 + [90] * 100)
+        uneven = compare.stats([10, 90] * 100)
+        self.assertEqual(even["fps"], uneven["fps"])
+        self.assertEqual((even["step_p99"], uneven["step_p99"]), (0, 80))
+        self.assertEqual(even["step_max"], 80)
+        gap = compare.analyze(self.put(capture([10] * 100 + ["NA"] + [90] * 100)))["metrics"]
+        self.assertEqual((gap["step_p99"], gap["step_max"]), (0, 0))
+        partial = compare.stats([10, 90] * 50)
+        self.assertIsNone(partial["step_p99"])
+        self.assertEqual(partial["step_max"], 80)
+        gaps = compare.stats([10, 90] * 50, set(range(100)))
+        self.assertIsNone(gaps["step_max"])
+
+    def test_multiple_runs_cannot_be_joined_by_repeating_headers(self):
+        raw = capture([10] * 100) + "\ufeff" + capture([90] * 100)
+        with self.assertRaisesRegex(ValueError, "Повторный заголовок"):
+            compare.analyze(self.put(raw))
+
+    def test_new_presentmon_display_changes_are_not_automatically_dropped(self):
+        run = compare.analyze(self.put(changed([(10, "NA"), (10, 20)] * 101)))
+        self.assertEqual((run["metric"], run["display_metric"], run["display_samples"]),
+                         ("MsBetweenPresents", "MsBetweenDisplayChange", 101))
+        m = run["metrics"]
+        self.assertEqual((m["fps"], m["display_fps"], m["display_p99"]), (100, 50, 20))
+        self.assertIsNone(m["display_missing_pct"])
+        bad = compare.analyze(self.put(changed([(10, 20)] * 100 + [(10, "bad")])))
+        self.assertEqual(bad["metrics"]["fps"], 100)
+        self.assertEqual(bad["display_invalid"], 1)
+        self.assertIsNone(bad["metrics"]["display_fps"])
+
+    def test_legacy_drop_flag_keeps_present_and_excludes_display(self):
+        raw = ("msBetweenPresents,msBetweenDisplayChange,Dropped\n10,0,0\n"
+               + "10,20,0\n10,0,1\n" * 100)
+        run = compare.analyze(self.put(raw))
+        m = run["metrics"]
+        self.assertEqual((m["fps"], m["display_fps"], run["display_samples"]), (100, 50, 100))
+        self.assertAlmostEqual(m["display_missing_pct"], 10000 / 201)
+        self.assertIsNone(compare.analyze(self.put(raw + "10,20,?\n"))["metrics"]["display_fps"])
+
+    def test_display_metrics_stay_separate_across_formats(self):
+        a = compare.analyze(self.put(changed([(10, 20)] * 110)))
+        b = compare.analyze(self.put(displayed([(20, 40)] * 110)))
+        result = compare.summarize([a, b])
+        self.assertEqual(result["paired"]["fps"]["median"], -50)
+        self.assertIsNone(result["paired"]["display_fps"]["median"])
+        self.assertIsNone(result["median_of_runs"]["display_p99"]["delta"])
+        self.assertTrue(any("источники показа" in w for w in result["warnings"]))
+        c = compare.analyze(self.put("FrameTime,DisplayedTime,MsBetweenDisplayChange\n" + "20,25,55\n" * 100))
+        self.assertEqual((c["display_metric"], c["metrics"]["display_fps"]), ("DisplayedTime", 40))
+
+    @unittest.skipUnless(shutil.which("node"), "optional parity check requires Node.js")
+    def test_html_report_matches_cli_without_a_browser(self):
+        # The first script is the offline calculation layer, before any DOM bindings.
+        layer = (HERE / "Compare-Frames.html").read_text(encoding="utf-8").split("<script>", 1)[1].split("</script>", 1)[0]
+        script = layer + """
+const files=JSON.parse(require('fs').readFileSync(0,'utf8'));
+console.log(JSON.stringify(summarize(files.map(s=>analyze(parse(s),0)))));
+"""
+        left = changed([(10, "NA"), (10, 20)] * 101)
+        for right in [changed([(10, 20)] * 100 + [("NA", 20)] + [(90, 20)] * 100),
+                      displayed([(20, 40)] * 110),
+                      "msBetweenPresents,msBetweenDisplayChange,Dropped\n10,0,0\n" + "10,20,0\n10,0,1\n" * 100]:
+            expected = compare.summarize([compare.analyze(self.put(text)) for text in [left, right]])
+            process = subprocess.run(["node", "-e", script], input=json.dumps([left, right]),
+                                     capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(expected, json.loads(process.stdout))
+
     def test_shown_and_presented_do_not_mix(self):
         records = [(10, 20), (10, "NA")] * 101
         r = compare.analyze(self.put(displayed(records)))
@@ -266,7 +340,7 @@ class BenchTests(unittest.TestCase):
             rng.shuffle(times)
             shuffled = compare.stats(times)
             for key, value in first.items():
-                if key not in ("episodes50", "longest50", "episode_rate50"):
+                if key not in ("episodes50", "longest50", "episode_rate50", "step_p99", "step_max"):
                     self.assertEqual(shuffled[key], value)
 
 if __name__ == "__main__":

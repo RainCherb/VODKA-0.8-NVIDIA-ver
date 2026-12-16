@@ -6,7 +6,7 @@ import json
 import random
 import tempfile
 from playwright.sync_api import sync_playwright
-from test_compare import busy, capture, displayed
+from test_compare import busy, capture, changed, displayed
 import compare
 
 HERE = Path(__file__).resolve().parent
@@ -95,6 +95,22 @@ def check(chromium, tmp):
             tmpfile = write("discontinuity", raw)
             approx(compare.analyze(tmpfile), page.evaluate("(txt)=>analyze(parse(txt), 0)", raw))
         print("OK: bad row splits clusters; no fabricated display estimates")
+        for raw in [changed([(10, "NA"), (10, 20)] * 101),
+                    changed([(10, 20)] * 100 + [(90, "bad")]),
+                    "msBetweenPresents,msBetweenDisplayChange,Dropped\n10,0,0\n" + "10,20,0\n10,0,1\n" * 100,
+                    capture([10] * 100 + ["NA"] + [90] * 100),
+                    capture([10, 90] * 100)]:
+            file = write("modern", raw)
+            approx(compare.analyze(file), page.evaluate("(txt)=>analyze(parse(txt), 0)", raw))
+        modern = write("latest", changed([(10, 20)] * 120))
+        page.set_input_files("#a", modern)
+        page.locator("#warn").filter(has_text="источники показа").wait_for()
+        approx(compare.summarize([compare.analyze(modern), compare.analyze(h)]), page.evaluate("report"))
+        assert "MsBetweenDisplayChange" in page.locator("#details").inner_text()
+        page.set_input_files("#a", write("merged", capture([10] * 110) * 2))
+        page.locator("#status").filter(has_text="Повторный заголовок").wait_for()
+        assert page.locator("#results").is_hidden()
+        print("OK: display-change format, legacy dropped, chronological jumps and merged captures")
         x = write("activity-A", busy([(20, "12,5", "1.5e1")] * 100 + [("NA", "NA", -1)]))
         y = write("activity-B", busy([(20, 10, 4)] * 100 + [(55, "0.00", "NA")]))
         page.set_input_files("#a", x)

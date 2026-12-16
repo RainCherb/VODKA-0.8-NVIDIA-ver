@@ -1,6 +1,6 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -32,6 +32,7 @@ pub(crate) use environment::is_managed_larp_env;
 use environment::*;
 mod evidence;
 use evidence::*;
+mod logfile;
 mod output;
 pub(crate) use output::Output;
 use output::read_lines;

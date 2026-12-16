@@ -127,6 +127,105 @@ fn confirmed_import_replaces_matching_slots_and_restore_can_be_undone() {
 }
 
 #[test]
+fn v086_sparse_import_preserves_omitted_player_in_each_profile_and_title() {
+    for sparse in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let title = data.join(TITLE);
+        let active = title.join("saves");
+        let source = temp.path().join("source");
+        let incoming = source.join(TITLE).join("saves");
+        let player = "profile/game/Player/settings";
+        write(&title.join(LEGACY), b"local story");
+        write(&active.join(player), b"local settings");
+        set_date(&active.join(player), 100);
+        let other_profile = write_version(
+            &active.join("other/game"), "Player", "v2", &["other profile settings"],
+        );
+        let other_title = write_version(
+            &active.join("profile/other"), "Player", "v1", &["other title settings"],
+        );
+        let other_profile = other_profile.strip_prefix(&active).unwrap().to_owned();
+        let other_title = other_title.strip_prefix(&active).unwrap().to_owned();
+        let original = snapshot(&active);
+        write(&source.join(TITLE).join(LEGACY), b"new story");
+        let unchanged = snapshot(&incoming);
+        let confirmed = sparse.then(|| preview(&source, &data).unwrap());
+        let backup_id = import(&source, &data, confirmed.as_ref(), None)
+            .unwrap()
+            .backup_id
+            .unwrap();
+        assert_eq!(snapshot(&incoming), unchanged);
+        assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"new story");
+        for (rel, bytes) in [
+            (PathBuf::from(player), b"local settings".as_slice()),
+            (other_profile.join("0"), b"other profile settings"),
+            (other_title.join("0"), b"other title settings"),
+        ] {
+            if sparse {
+                assert_eq!(fs::read(active.join(rel)).unwrap(), bytes);
+            } else {
+                assert!(!active.join(rel).exists(), "whole-tree import changed behavior");
+            }
+        }
+        if sparse {
+            assert_eq!(modified_seconds(&active.join(player)), Some(100));
+        }
+        assert_eq!(snapshot(&backup::lookup(&title, &backup_id).unwrap().path), original);
+        backup::restore(&title, &backup_id).unwrap();
+        assert_eq!(snapshot(&active), original);
+    }
+}
+
+#[test]
+fn v086_sparse_import_honors_incoming_player_and_committed_deletion() {
+    for (version, blobs) in [
+        ("legacy", Some(["incoming settings"].as_slice())),
+        ("v2", Some(["incoming settings"].as_slice())),
+        ("v2", Some([].as_slice())), // committed deletion
+        ("v2.new", None),            // not a committed deletion
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let source = temp.path().join("source");
+        let title = data.join(TITLE);
+        let active = title.join("saves");
+        let current = active.join("profile/game");
+        let incoming = source.join(TITLE).join("saves/profile/game");
+        write(&title.join(LEGACY), b"local story");
+        write(&current.join("Player/settings"), b"local legacy settings");
+        write_version(&current, "Player", "v1", &["local versioned settings"]);
+        write(&source.join(TITLE).join(LEGACY), b"new story");
+        if version == "legacy" {
+            write(&incoming.join("Player/settings"), b"incoming settings");
+        } else {
+            write_version(&incoming, "Player", version, blobs.unwrap_or(&["unfinished"]));
+        }
+        let captured = snapshot(temp.path());
+        let plan = preview(&source, &data).unwrap();
+        let result = import(&source, &data, Some(&plan), None);
+        if version == "v2.new" {
+            assert!(result.unwrap_err().to_string().contains("unfinished Player"));
+            assert_eq!(snapshot(temp.path()), captured);
+            continue;
+        }
+        assert!(result.is_ok());
+        let versioned = save_layout::container_dir(&current, "Player");
+        if version == "legacy" {
+            assert!(!versioned.exists());
+            assert_eq!(fs::read(current.join("Player/settings")).unwrap(), b"incoming settings");
+        } else {
+            assert!(!current.join("Player").exists());
+            assert!(!versioned.join("v1").exists());
+            let (path, manifest) = current_version(&versioned).unwrap().unwrap();
+            assert_eq!(path, versioned.join("v2"));
+            assert_eq!(manifest.blobs, blobs.unwrap());
+        }
+        assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"new story");
+    }
+}
+
+#[test]
 fn stale_confirmation_rejects_new_collisions_before_installing() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
@@ -332,6 +431,28 @@ fn update_does_not_create_backups_through_a_linked_title_folder() {
     link_directory(&shared, &title);
     assert_eq!(before_update(base, "1.0").unwrap(), UpdateBackup::SkippedLink);
     assert_eq!(snapshot(&shared), before);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn v086_update_does_not_snapshot_a_linked_data_dir_or_ancestor() {
+    for nested in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let shared = base.join("shared");
+        let data = if nested { shared.join("profile") } else { shared.clone() };
+        write(&data.join(TITLE).join(LEGACY), b"shared progress");
+        let before = snapshot(&shared);
+        let alias = base.join("shared alias");
+        link_directory(&shared, &alias);
+        let alias = if nested { alias.join("profile") } else { alias };
+        let config = base.join("launcher-config.json");
+        let paths = serde_json::to_vec(&serde_json::json!({"paths":{"dataDir": alias}})).unwrap();
+        write(&config, &paths);
+        assert_eq!(before_update(base, "0.8.6").unwrap(), UpdateBackup::SkippedLink);
+        assert_eq!(snapshot(&shared), before);
+        assert_eq!(fs::read(&config).unwrap(), paths);
+    }
 }
 
 #[test]

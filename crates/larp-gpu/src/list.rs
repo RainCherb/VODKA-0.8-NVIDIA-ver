@@ -340,7 +340,8 @@ struct Idle(crate::host::HostList, u64);
 // nobody until it is taken out again.
 unsafe impl Send for Idle {}
 
-/// Host lists that have run, given back (`crate::host::HostList::release`:
+/// Host lists given back after running, or still unused closed spares
+/// (`crate::host::HostList::release`:
 /// closed, holding no allocator): the host side of a list a queue held, or
 /// of a part of a list cut at a wait, is taken from the title's list at its
 /// submission, and the title's list needs another. Each was made new and
@@ -384,7 +385,7 @@ fn spare_state() -> crate::draw::State {
     spare.unwrap_or_default()
 }
 
-/// A host list that has run and was given back ([`IDLE`]), if one of the
+/// A closed, released host list ([`IDLE`]), if one of the
 /// type asked for (`compute`, as `HostList::compute`) is kept.
 fn idle_list(compute: bool) -> Option<crate::host::HostList> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -471,12 +472,21 @@ impl std::ops::Deref for HostLease {
     }
 }
 
+// A back recording evicted from BACKS may own a closed replacement that
+// was never opened (skuza-oss/vodka#3265). Only these spares are safe to
+// pool without a completed submission. Closing a recording is NOT enough.
+// Avoid touching the allocator lock on the usual completed path.
+#[inline]
+fn recyclable_lease(ran: bool, released: impl FnOnce() -> bool) -> bool {
+    ran || released()
+}
+
 impl Drop for HostLease {
     fn drop(&mut self) {
-        if !*self.ran.get_mut() {
+        let Some(host) = self.host.take() else { return };
+        if !recyclable_lease(*self.ran.get_mut(), || host.released()) {
             return;
         }
-        let Some(host) = self.host.take() else { return };
         if IDLE_FULL.load(std::sync::atomic::Ordering::Acquire) {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::HostListsOver, 1);
@@ -499,6 +509,42 @@ impl Drop for HostLease {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::HostListsOver, 1);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v086_only_an_allocator_free_spare_can_recycle_without_running() {
+    assert!(recyclable_lease(false, || true));
+    assert!(!recyclable_lease(false, || false));
+    assert!(recyclable_lease(true, || panic!("unnecessary allocator lock")));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires an isolated D3D12 device with enhanced barriers"]
+fn closed_spare_roundtrip_on_d3d12() {
+    use windows::core::Interface;
+
+    let device = crate::host::host().expect("D3D12 device");
+    for compute in [false, true] {
+        let pool = usize::from(compute);
+        let pooled = || IDLE.lock().unwrap().0[pool].len();
+        let initial = pooled();
+        let spare = device.new_closed_list_for(compute).unwrap();
+        let identity = spare.list.as_raw();
+        let lease = HostLease::new(spare);
+        let borrower = lease.clone();
+        drop(lease);
+        assert_eq!(pooled(), initial);
+        drop(borrower);
+        assert_eq!(pooled(), initial + 1);
+        let reopened = fresh_list(compute).expect("pooled spare");
+        assert_eq!(reopened.list.as_raw(), identity);
+        assert!(!reopened.released());
+        reopened.close();
+        drop(HostLease::new(reopened));
+        assert_eq!(pooled(), initial, "unsubmitted recording must not be pooled");
     }
 }
 

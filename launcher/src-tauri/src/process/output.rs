@@ -37,7 +37,7 @@ pub(super) fn read_lines(stream: impl Read, source: &'static str, output: mpsc::
 pub(crate) struct Output {
     pub(super) installation: crate::instance::Installation,
     pub(super) app: AppHandle,
-    pub(super) log: File,
+    pub(super) log: std::io::BufWriter<File>,
     pub(super) status: Status,
     pub(super) history: Arc<Mutex<crate::diagnostics::History>>,
 }
@@ -49,9 +49,8 @@ impl Output {
     }
 
     pub(super) fn lines(&mut self, lines: &[Line]) {
-        for line in lines {
-            let _ = writeln!(self.log, "[{}] {}", line.source, line.text);
-        }
+        // Disk errors must not suppress crash evidence, history or UI events.
+        let _ = logfile::append(&mut self.log, lines);
         let events: Vec<_> = lines
             .iter()
             .map(|line| {

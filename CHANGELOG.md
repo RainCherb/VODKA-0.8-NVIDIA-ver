@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.6 - NVIDIA ver.
+
+Maintenance update based on NVIDIA v0.8.5. See the [Russian audit report](docs/AUDIT-086-RU.md). Keep the independent Windows identity and update channel.
+
+- Reclaim superseded descriptor registry snapshots without a lock on unchanged hot reads. Reuse unused, closed host command lists; skip streaming-cap accounting while the option is off. Respect the recently released DLSS SR memory window and deduplicate PSO save failures without disabling retries.
+- Respect explicit DRED Off, retain hardware-only mode and preserve chronological present-interval changes across report windows.
+- Read modern PresentMon display timing separately from submission timing; keep separate captures and gaps separate in both offline analyzers.
+- Preserve local Player settings when a sparse story-slot import omits them. Avoid backup writes before acquiring the installation lease; make older profile-changing rollbacks explicit.
+- Bind the shader preparation summary to the cache path, core and shader options. Report requested Windows scheduling and actual NVIDIA profile exit status separately.
+- Account for a lower manually selected MiB cap in the launcher’s VRAM advice without changing renderer defaults or treating the estimate as a driver measurement.
+- Flush launcher logs per event batch, preserve the previous operation during rotation, and keep the selected UI scale for this session if storage is unavailable. Diagnose incorrect custom shader paths and empty replacements without claiming the bundled package is damaged.
+- Require the complete expected 207-file package, matching fixed files and all 182 pinned shaders; combine independent Windows runtime build and native tests before uploading the final candidate.
+
 ## 0.8.5 - NVIDIA ver.
 
 Base: NVIDIA v0.8.4 plus the [upstream v0.7.5 → v0.7.6 changes](https://github.com/skuza-oss/vodka/compare/v0.7.5...v0.7.6), pinned at `0f331e0875b1fec4acfb663a098a4d4bd7bc0fdc`. Keep the independent update channel, original contributor credits and GPL licensing.

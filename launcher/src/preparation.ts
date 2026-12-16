@@ -18,7 +18,9 @@ let preparedInputs: string | undefined
 let launchAfter = false
 
 function shadersReady(): boolean {
-  return !!preparedInputs && preparedInputs === preparationInputs()
+  return !!preparedInputs && !state.cacheWrite &&
+    (!state.cacheEdit || state.cacheEdit.value === state.config.paths.cacheDir) &&
+    preparedInputs === preparationInputs()
 }
 
 function playWhenDone(): boolean {

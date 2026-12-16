@@ -484,7 +484,12 @@ function requiredMessages() {
     'platform/windows/checks', 'save_import']
     .map(name => read('../src-tauri/src/' + name + '.rs')).join('\n')
   for (const message of [
-    "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).",
+    "On in Windows settings. Active state not verified. Restart Windows after changes.",
+    "Off in Windows settings. DLSS Frame Generation requires this option.",
+    "NVIDIA shader cache profile applied.",
+    "NVIDIA shader profile requires administrator rights",
+    "No compiled VODKA shaders found in the selected folder. In Advanced, clear Shader Replacements Folder to use the bundled pack or select a matching pack.",
+    "A shader source folder cannot be cleaned. Check the shader path in Advanced.",
     "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
     "Verifying archive files",

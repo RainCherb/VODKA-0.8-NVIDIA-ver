@@ -515,8 +515,53 @@ pub struct Imported {
     message: String,
 }
 
+// Player carries profile/title-local settings but is not a story slot.
+// A sparse source that omits it must not reset the installed profile.
+fn keep_unmentioned_players(active: &Path, staged: &Path) -> Result<()> {
+    if !regular_directory(active)? {
+        return Ok(());
+    }
+    for profile in staged_dirs(active)? {
+        for current in staged_dirs(&profile)? {
+            let target = staged.join(current.strip_prefix(active)?);
+            let target_legacy = target.join("Player");
+            let target_versioned = save_layout::container_dir(&target, "Player");
+            if regular_directory(&target_legacy)? {
+                continue;
+            }
+            let incoming_versioned = regular_directory(&target_versioned)?;
+            // A zero-blob committed manifest is an explicit deletion,
+            // not an omitted Player. Never resurrect it or merge histories.
+            if incoming_versioned && current_version(&target_versioned)?.is_some() {
+                continue;
+            }
+
+            let legacy = current.join("Player");
+            let versioned = save_layout::container_dir(&current, "Player");
+            let keep_legacy = regular_directory(&legacy)?;
+            let keep_versioned = regular_directory(&versioned)?;
+            if !keep_legacy && !keep_versioned {
+                continue;
+            }
+            ensure!(
+                !incoming_versioned,
+                "The import contains unfinished Player settings. Choose a completed save backup."
+            );
+
+            fs::create_dir_all(&target)?;
+            if keep_legacy {
+                copy_tree(&legacy, &target_legacy).context("Keeping local Player settings")?;
+            }
+            if keep_versioned {
+                copy_tree(&versioned, &target_versioned).context("Keeping local Player settings")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // The original picker replaces a whole tree. The Saves page confirms a
-// slot-level preview and carries over live slots absent from the source.
+// slot-level preview and carries over live slots and unmentioned Player state.
 // Never merge version histories or use paths from the confirmation payload.
 fn keep_other_slots(
     current: &Inventory,
@@ -532,6 +577,7 @@ fn keep_other_slots(
         fs::create_dir_all(dest.parent().unwrap())?;
         copy_tree(path, &dest).with_context(|| format!("Keeping current slot {}", slot.name))?;
     }
+    keep_unmentioned_players(active, staged)?;
     validate_staged_saves(staged)?;
     let merged = inventory(staged);
     for slot in current.slots.keys() {

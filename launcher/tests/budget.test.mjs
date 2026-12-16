@@ -105,6 +105,29 @@ function fixture(storage = new Map()) {
   return app
 }
 
+test('a manual card limit shows its exact MiB value, never presents an impossible trim, and invalidates stale advice', () => {
+  const app = fixture()
+  app.hardware = { ...ampere, vramBytes: 12 * 2 ** 30 }
+  app.config = config({ cardBudget: 4096 })
+  app.values = {}
+  assert.match(app.renderFitHint(), /4,096 MiB/)
+  assert.match(app.renderFitBar(app.currentFit()), /4 GiB target.*12 GiB installed/)
+  assert.doesNotMatch(app.renderFitHint(), /trim-fit/)
+  app.handleFitAction('dismiss-fit')
+  app.config.launch.streamBudget = 2048
+  assert.equal(app.renderFitHint(), '')
+  app.config.launch.cardBudget = 8
+  assert.match(app.renderFitHint(), /8 MiB/)
+  app.config.launch.cardBudget = null
+  assert.equal(app.renderFitHint(), '')
+  assert.equal(app.writes.length, 0)
+  app.hardware = ampere
+  app.config = config({ console: 'series-x' })
+  app.values = { ray_reconstruction: 'on' }
+  assert.match(app.renderFitHint(), /88%/)
+  assert.match(app.renderFitBar(app.currentFit()), /7.04 GiB target.*8 GiB installed/)
+})
+
 test('only over shows a hint, dismissal survives restart and unrelated changes, then expires', () => {
   const storage = new Map()
   let app = fixture(storage)
@@ -211,9 +234,10 @@ test('VRAM labels and all structured reasons are translated across the 13 catalo
   const locales = new URL('../src/locales/', import.meta.url)
   const files = readdirSync(locales).filter(file => file.endsWith('.ts'))
   assert.equal(files.length, 13)
-  const keys = ['Approx. VRAM fit', '{0} / {1} GB usable', 'Heavy VRAM', 'Experimental', 'Trim to fit', 'Undo',
+  const keys = ['Approx. VRAM fit', '{0} GiB estimated · {1} GiB target · {2} GiB installed', 'Heavy VRAM', 'Experimental', 'Trim to fit', 'Undo',
     'Graphics settings trimmed.', 'Dismiss', presetAdvice,
-    'Estimated VRAM use meets or exceeds the usable budget of {0} GB.', 'At most {0} GB of VRAM headroom.',
+    'Estimated use reaches 88% of VRAM ({0} GiB). This is a guideline, not a limit.', 'At most {0} GiB below the target.',
+    'Estimated use reaches your video memory limit ({0} MiB). Check Advanced.',
     ...fixture().currentFit().segments.slice(1).map(s => s.labelKey)]
   for (const file of files) {
     const { default: catalog } = await import(new URL(file, locales))

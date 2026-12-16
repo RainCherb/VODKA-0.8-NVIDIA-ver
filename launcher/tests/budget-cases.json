@@ -1,5 +1,40 @@
 [
   {
+    "name": "RTX 3060: manual 4096 MiB card limit below any available Series S trim",
+    "gpu": "NVIDIA GeForce RTX 3060", "arch": "ampere", "gb": 12,
+    "launch": {"cardBudget": 4096}, "settings": {},
+    "estimate": 5.55, "budget": 4, "verdict": "over",
+    "flagged": ["upscaler_mode", "cardBudget"], "trim": []
+  },
+  {
+    "name": "RTX 3060: increasing the limit does not raise the estimated GPU budget",
+    "gpu": "NVIDIA GeForce RTX 3060", "arch": "ampere", "gb": 12,
+    "launch": {"cardBudget": 16384, "streamBudget": 1024}, "settings": {},
+    "estimate": 5.55, "budget": 10.56, "verdict": "fits",
+    "flagged": [], "trim": []
+  },
+  {
+    "name": "RTX 3060: a manual cap at the estimate is over; only FG needs trimming",
+    "gpu": "NVIDIA GeForce RTX 3060", "arch": "ampere", "gb": 12,
+    "launch": {"cardBudget": 6144}, "settings": {"frame_generation": "2x"},
+    "estimate": 6, "budget": 6, "verdict": "over",
+    "flagged": ["frame_generation", "upscaler_mode", "cardBudget"], "trim": ["frame_generation"]
+  },
+  {
+    "name": "A tiny explicit cap is not confused with missing hardware",
+    "gpu": "NVIDIA GeForce RTX 3060", "arch": "ampere", "gb": 12,
+    "launch": {"cardBudget": 1}, "settings": {},
+    "estimate": 5.55, "budget": 0.01, "verdict": "over",
+    "flagged": ["upscaler_mode", "cardBudget"], "trim": []
+  },
+  {
+    "name": "Unknown VRAM stays quiet during detection even with a manual cap",
+    "gpu": "NVIDIA GeForce RTX 3060", "arch": "ampere", "gb": 0,
+    "launch": {"cardBudget": 4096}, "settings": {},
+    "estimate": 5.55, "budget": 0, "verdict": "fits",
+    "flagged": [], "trim": []
+  },
+  {
     "name": "RTX 3070 8 GB Series S 1080p DLSS Quality with RR and FG off",
     "gpu": "NVIDIA GeForce RTX 3070", "arch": "ampere", "gb": 8,
     "launch": {"console": "series-s", "resolution": "1920x1080"},

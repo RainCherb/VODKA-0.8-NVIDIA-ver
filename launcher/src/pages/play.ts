@@ -51,8 +51,15 @@ function updateShaderDrawer(): void {
   const result = el('shader-result')
   const summary = el('shader-result-text')
   if (result && summary) {
-    result.hidden = !state.shaderResult || !!state.process?.active || (state.firstRunPending && state.shaderResult.interrupted)
-    if (state.shaderResult) summary.textContent = state.shaderStats.summary(state.shaderResult.interrupted, t, getLanguage())
+    const report = state.shaderResult
+    // A successful modern summary refers to one cache and one preparation
+    // configuration. Preserve failures and legacy output as diagnostic evidence.
+    const needsCurrentInputs = report && !report.interrupted &&
+      !state.shaderStats.compatibility && state.shaderStats.newlyTranslated != null
+    result.hidden = !report || !!state.process?.active || (state.firstRunPending && report.interrupted) ||
+      (!!needsCurrentInputs && !shadersReady())
+    const text = report && !result.hidden ? state.shaderStats.summary(report.interrupted, t, getLanguage()) : ''
+    if (summary.textContent !== text) summary.textContent = text
   }
   const drawer = el('shader-drawer')
   const show = !!state.process?.active && state.process.kind === 'shaders'

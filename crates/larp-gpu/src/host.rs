@@ -3546,27 +3546,59 @@ fn record_twin_copy(
     true
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
-/// build): the runtime keeps each list's commands by kind and how far the
-/// card came in it, and names what a faulting address lies in. A diagnostics
-/// build notes every command for it ([`HostList::note_op`]); a build
-/// without, the program of each of the title's draws and dispatches
-/// ([`HostList::note_program`]), so the report of either names the programs
-/// the card stood in.
-pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
-    })
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DredMode {
+    Off,
+    Hardware,
+    Full,
 }
 
-/// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
-/// names) without disabling `fold_barriers` / `can_park` or emitting markers:
-/// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
+fn parse_dred_mode(value: Option<&str>) -> DredMode {
+    let Some(value) = value.map(str::trim) else {
+        return DredMode::Off;
+    };
+    if value.eq_ignore_ascii_case("hw") {
+        DredMode::Hardware
+    } else if ["1", "on", "true", "yes", "full"]
+        .iter()
+        .any(|setting| value.eq_ignore_ascii_case(setting))
+    {
+        DredMode::Full
+    } else {
+        // Treat explicit disable values and unknown spellings as off.
+        // Simply inheriting a variable must not opt in to costly diagnostics.
+        DredMode::Off
+    }
+}
+
+fn dred_mode() -> DredMode {
+    static MODE: OnceLock<DredMode> = OnceLock::new();
+    *MODE.get_or_init(|| parse_dred_mode(std::env::var("LARP_D3D12_DRED").ok().as_deref()))
+}
+
+/// Whether full device-removed data is on: the runtime keeps each list's
+/// commands by kind and how far the card came in it, and names what a
+/// faulting address lies in. Full mode also disables barrier folding and
+/// deferred list close.
+pub(crate) fn dred_on() -> bool {
+    dred_mode() == DredMode::Full
+}
+
+/// Hardware DRED is active for both explicit modes. Hardware-only (`hw`)
+/// does not disable barrier folding or deferred list close.
 pub(crate) fn dred_hw_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    dred_mode() != DredMode::Off
+}
+
+#[test]
+fn v086_dred_parser_preserves_hardware_only_and_disables_invalid_values() {
+    for value in [None, Some(""), Some("  "), Some("0"), Some("OFF"), Some("false"), Some("no"), Some(" typo ")] {
+        assert_eq!(parse_dred_mode(value), DredMode::Off, "{value:?}");
+    }
+    for value in ["1", "On", " true ", "YES", "FULL"] {
+        assert_eq!(parse_dred_mode(Some(value)), DredMode::Full, "{value:?}");
+    }
+    assert_eq!(parse_dred_mode(Some(" Hw ")), DredMode::Hardware);
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -16083,11 +16115,36 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    last_reported_interval_us: Option<u32>,
     prep_copies: HitchCopies,
     back_copies: HitchCopies,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+}
+
+/// Record adjacent interval changes in capture order, including across
+/// consecutive reporting windows of this meter. Empty reports do not reset it.
+fn interval_steps(times: &[u32], last: &mut Option<u32>) -> Vec<u32> {
+    let edge = last.zip(times.first().copied()).map(|(a, b)| a.abs_diff(b));
+    let out = edge
+        .into_iter()
+        .chain(times.windows(2).map(|w| w[0].abs_diff(w[1])))
+        .collect();
+    if let Some(&end) = times.last() {
+        *last = Some(end);
+    }
+    out
+}
+
+#[test]
+fn v086_interval_steps_include_the_report_boundary_without_duplicating_it() {
+    let mut last = None;
+    assert!(interval_steps(&[10_000], &mut last).is_empty());
+    assert!(interval_steps(&[], &mut last).is_empty());
+    assert_eq!(interval_steps(&[90_000, 85_000], &mut last), [80_000, 5_000]);
+    assert_eq!(interval_steps(&[85_000], &mut last), [0]);
+    assert!(interval_steps(&[11_000], &mut None).is_empty());
 }
 
 impl Meter {
@@ -16103,6 +16160,7 @@ impl Meter {
             long_run_us: 0,
             presented: None,
             intervals: Vec::new(),
+            last_reported_interval_us: None,
             prep_copies: HitchCopies::default(),
             back_copies: HitchCopies::default(),
             caption: None,
@@ -16119,8 +16177,8 @@ impl Meter {
     fn intervals_line(&mut self) {
         let mut times = std::mem::take(&mut self.intervals);
         let long = long_frames(&times, &mut self.long_run_us);
-        if times.len() >= 2 {
-            let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
+        let mut steps = interval_steps(&times, &mut self.last_reported_interval_us);
+        if !steps.is_empty() {
             times.sort_unstable();
             steps.sort_unstable();
             let at = |sorted: &[u32], share: f64| {

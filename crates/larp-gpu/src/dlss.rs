@@ -1340,7 +1340,6 @@ fn make_feature(
     request: FeatureRequest,
 ) -> Option<Feature> {
     let FeatureRequest { render, output, quality, auto_exposure, packed } = request;
-    let started = Instant::now();
     let _zone = larp_tracy::zone!("upscaler: make the feature");
     let mut params = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
@@ -1436,11 +1435,6 @@ fn make_feature(
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
-    if packed.is_none() {
-        // Count successful SR creation (including standby) from the start
-        // of the request, so a slow NGX call cannot hide a quick fallback.
-        SR_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).created(started);
-    }
     tracing::info!(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
@@ -1539,7 +1533,15 @@ fn ensure_feature(
     }
     let feature = {
         let _held = lock();
-        make_feature(ngx, ctx, raw, request).map(Arc::new)
+        // Only a real SR request can prove that RR needed a quick fallback.
+        // A standby in another context must not disable reclamation even if
+        // its creation races an idle release (skuza-oss/vodka#3238).
+        let started = Instant::now();
+        let feature = make_feature(ngx, ctx, raw, request).map(Arc::new);
+        if request.packed.is_none() && feature.is_some() {
+            SR_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).created(started);
+        }
+        feature
     };
     slot.refused = feature.is_none().then_some(request);
     let old = std::mem::replace(&mut slot.feature, feature.clone());
@@ -1588,9 +1590,15 @@ enum SrBackoff {
 static SR_BACKOFF: Mutex<SrBackoff> = Mutex::new(SrBackoff::Armed);
 
 impl SrBackoff {
+    const QUICK_FALLBACK: Duration = Duration::from_secs(15);
+
+    fn allows_standby(&self, now: Instant) -> bool {
+        !matches!(self, Self::Released(at) if now.saturating_duration_since(*at) < Self::QUICK_FALLBACK)
+    }
+
     fn created(&mut self, started: Instant) {
         if let Self::Released(released) = *self && let Some(elapsed) = started.checked_duration_since(released) {
-            if elapsed < Duration::from_secs(15) {
+            if elapsed < Self::QUICK_FALLBACK {
                 *self = Self::Disabled;
                 tracing::info!("DLSS: SR needed again soon after release, keeping it resident for this session");
             } else {
@@ -1657,6 +1665,12 @@ fn standby_request(rr: FeatureRequest, resident: bool, refused: Option<FeatureRe
 
 fn prewarm_room(budget: u64, used: u64) -> bool {
     budget >= 10 << 30 && budget.saturating_sub(used) >= 2 << 30
+}
+
+// Drop the session lock before querying DXGI or entering NGX. Do not spend
+// the memory we just reclaimed on a speculative fallback during RR reset.
+fn standby_due(backoff: &Mutex<SrBackoff>, now: Instant) -> bool {
+    backoff.lock().unwrap_or_else(|e| e.into_inner()).allows_standby(now)
 }
 
 // Only the feature changes on success. A prior refusal belongs to the
@@ -2082,6 +2096,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     } else if keep != Some(false) && made && crate::enabled_by_default("LARP_RR_PREWARM_SR") {
                         let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(sr) = standby_request(request, slot.feature.is_some(), slot.refused)
+                            && standby_due(&SR_BACKOFF, Instant::now())
                             && crate::cardmem::fresh_figures().is_some_and(|m| prewarm_room(m.budget, m.used))
                         {
                             let standby = {
@@ -2624,6 +2639,34 @@ mod tests {
         assert!(idle.after_rr(62, None, start + Duration::from_millis(6100), &backoff, || {
             keep_sr_room(budget, budget - gb + 1)
         }));
+    }
+
+    #[test]
+    fn v086_rr_reset_cannot_spend_recently_released_sr_memory() {
+        use super::{keep_sr_room, prewarm_room, standby_due};
+        let gb = 1u64 << 30;
+        let start = Instant::now();
+        let mut idle = SrIdle::default();
+        let mut backoff = Mutex::new(SrBackoff::Armed);
+        assert!(standby_due(&backoff, start));
+        for dispatch in 1..=4 {
+            let now = start + Duration::from_secs(dispatch - 1);
+            assert_eq!(idle.after_rr(dispatch, None, now, &backoff, || {
+                keep_sr_room(11 * gb, 10 * gb + 1)
+            }), dispatch == 4);
+        }
+        let released = start + Duration::from_secs(3);
+        // The new RR context has enough headroom again; it is still too soon.
+        assert!(prewarm_room(11 * gb, 9 * gb));
+        for ms in [0, 1000, 14_999] {
+            assert!(!standby_due(&backoff, released + Duration::from_millis(ms)));
+        }
+        assert!(standby_due(&backoff, released + Duration::from_secs(15)));
+        assert!(backoff.try_lock().is_ok());
+        // A *real* fallback during that same grace period still takes priority.
+        backoff.get_mut().unwrap().created(released + Duration::from_secs(1));
+        assert!(matches!(backoff.get_mut().unwrap(), SrBackoff::Disabled));
+        assert!(standby_due(&backoff, released + Duration::from_secs(2)));
     }
 
     #[test]

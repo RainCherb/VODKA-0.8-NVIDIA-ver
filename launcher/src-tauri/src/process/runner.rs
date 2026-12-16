@@ -8,7 +8,15 @@ pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Ou
         return;
     };
     let audit = crate::pcsetup::audit_shader_replace(&dir);
+    if audit.invalid_override(config, root) {
+        output.note(crate::pcsetup::shaders::INVALID_OVERRIDE);
+        return;
+    }
     if audit.foreign_files.is_empty() {
+        return;
+    }
+    if audit.is_source_tree {
+        output.note(crate::pcsetup::shaders::SOURCE_FOLDER);
         return;
     }
     let marker = if audit.has_victory_marker {
@@ -129,12 +137,7 @@ impl Runner {
             let changes = ctx.settings_changes(&config, changes);
             settings::save(&config.paths.data_dir, &changes)?;
         }
-        let logs = base.join("logs");
-        fs::create_dir_all(&logs)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join("launcher.log"))?;
+        let log = logfile::open(&base.join("logs"))?;
         let mut output = Output {
             installation,
             app,

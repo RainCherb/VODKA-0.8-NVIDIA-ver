@@ -219,8 +219,8 @@ pub(crate) fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<
 pub(crate) fn nvprofile_check(code: Option<i32>) -> Check {
     let title = "NVIDIA shader cache profile";
     match code {
-        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets)."),
-        Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
+        Some(0) => Check::new("nvprofile", title, Status::Ok, "NVIDIA shader cache profile applied."),
+        Some(2) => Check::new("nvprofile", title, Status::Warn, "NVIDIA shader profile requires administrator rights")
             .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
     }
@@ -369,6 +369,7 @@ pub(crate) fn check_hags(facts: &Facts) -> Option<Check> {
     (facts.vendor == 0x10de).then(|| hags_check(hw_sch_mode()))
 }
 
+// HwSchMode is the requested setting, not proof the running driver applied it.
 pub(crate) fn hags_check(mode: Option<u32>) -> Check {
     let title = "Hardware-accelerated GPU scheduling";
     match mode {
@@ -376,13 +377,13 @@ pub(crate) fn hags_check(mode: Option<u32>) -> Check {
             "hags",
             title,
             Status::Ok,
-            "On (needed for DLSS Frame Generation).",
+            "On in Windows settings. Active state not verified. Restart Windows after changes.",
         ),
         Some(1) => Check::new(
             "hags",
             title,
             Status::Warn,
-            "Off: DLSS Frame Generation cannot run without it.",
+            "Off in Windows settings. DLSS Frame Generation requires this option.",
         )
         .fix("Turn on", true, true),
         // A missing override, an unknown mode or a failed read cannot establish Off (#269).

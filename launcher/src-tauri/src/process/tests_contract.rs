@@ -382,7 +382,7 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
 }
 
 #[test]
-fn launch_and_setup_resolve_the_same_shader_pack() {
+fn v086_launch_and_setup_resolve_the_same_shader_pack() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let mut config = fixture(root);
@@ -412,8 +412,21 @@ fn launch_and_setup_resolve_the_same_shader_pack() {
     check(&config, &config.paths.shader_replace);
     config.paths.shader_replace.clear();
     fs::remove_dir(bundled).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-    check(&config, &source);
+    assert!(crate::pcsetup::resolve_shader_replace_dir(&config, root).is_none());
+    for kind in [Kind::Play, Kind::Shaders] {
+        let error = prepare_command(&config, root, kind).unwrap_err();
+        assert!(error.to_string().contains("Missing 'shader-replace' folder"));
+    }
+    // Only the local development layout may resolve the compiled Cargo pack.
+    let target = root.join("target");
+    let binary = target.join("x86_64-pc-windows-msvc/release");
+    let compiled = target.join("shader-replace");
+    fs::create_dir_all(&binary).unwrap();
+    fs::create_dir(&compiled).unwrap();
+    assert_eq!(
+        crate::pcsetup::resolve_shader_replace_dir(&config, &binary),
+        (env!("VODKA_BUILD_ID") == "dev").then_some(compiled)
+    );
 }
 
 #[test]

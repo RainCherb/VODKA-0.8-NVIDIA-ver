@@ -497,8 +497,8 @@ impl Diagnosis {
                     VramFix::TextureDetail => "lower Texture detail or DLSS",
                 };
                 match usage {
-                    Some(u) => format!("VRAM FULL ({:.1}/{:.1} GB) - {fix}", gb(u.used), gb(u.budget)),
-                    None => format!("VRAM FULL - {fix}"),
+                    Some(u) => format!("VRAM budget {:.1}/{:.1} GiB - {fix}", gb(u.used), gb(u.budget)),
+                    None => format!("VRAM pressure - {fix}"),
                 }
             }
             Diagnosis::LowMemory { left, shared: false } => {
@@ -536,8 +536,8 @@ impl Diagnosis {
     pub fn short(&self) -> String {
         match *self {
             Diagnosis::Measuring => "-".into(),
-            Diagnosis::VramFull { usage: Some(u), .. } => format!("VRAM {:.1}/{:.1} GB", gb(u.used), gb(u.budget)),
-            Diagnosis::VramFull { usage: None, .. } => "VRAM full".into(),
+            Diagnosis::VramFull { usage: Some(u), .. } => format!("VRAM {:.1}/{:.1}GiB", gb(u.used), gb(u.budget)),
+            Diagnosis::VramFull { usage: None, .. } => "VRAM pressure".into(),
             Diagnosis::LowMemory { left, shared: false } => format!("RAM {:.1} GB left", gb(left)),
             Diagnosis::LowMemory { left, shared: true } => format!("shared {:.1} GB left", gb(left)),
             Diagnosis::CompilingShaders { left } => format!("shaders {} left", left.min(99_999)),
@@ -772,14 +772,14 @@ impl Alerts {
 
 /// The three lines of an alert: what is wrong, what helps, how to hide it.
 pub fn alert_lines(cause: Cause) -> [String; 3] {
-    const VRAM_EFFECT: &str = "FPS drops, stutters & slow/blurry textures";
+    const VRAM_EFFECT: &str = "risk of stutter and blurry textures";
     const MEMORY_EFFECT: &str = "risk of heavy stutters or crash";
     const MEMORY_FIX: &str = "Fix: Close browser/background apps, or free disk space for Windows pagefile";
     let (what, fix) = match cause {
         Cause::Vram { usage, fix } => (
             match usage {
-                Some(u) => format!("VRAM NEARLY FULL ({:.1} / {:.1} GB) - {VRAM_EFFECT}", gb(u.used), gb(u.budget)),
-                None => format!("VRAM NEARLY FULL - {VRAM_EFFECT}"),
+                Some(u) => format!("VRAM PRESSURE ({:.1}/{:.1} GiB DXGI budget) - {VRAM_EFFECT}", gb(u.used), gb(u.budget)),
+                None => format!("VRAM PRESSURE - {VRAM_EFFECT}"),
             },
             match fix {
                 VramFix::NeuralRendering => {
@@ -1460,9 +1460,9 @@ mod tests {
         for text in alert_lines(vram.unwrap()).into_iter().chain([d.summary(), d.short()]) {
             assert!(!text.contains("0.0"), "{text}");
         }
-        assert_eq!(d.summary(), "VRAM FULL - lower Texture detail or DLSS");
-        assert_eq!(d.short(), "VRAM full");
-        assert!(alert_lines(vram.unwrap())[0].starts_with("VRAM NEARLY FULL - FPS drops"));
+        assert_eq!(d.summary(), "VRAM pressure - lower Texture detail or DLSS");
+        assert_eq!(d.short(), "VRAM pressure");
+        assert!(alert_lines(vram.unwrap())[0].starts_with("VRAM PRESSURE - risk of stutter"));
         // Without figures and without pressure nothing is full.
         let quiet = AdvisorSample { vram: None, shared: None, fps: Some(10.0), ..healthy() };
         assert_eq!(on(&quiet), [false; KINDS.len()]);
@@ -1563,7 +1563,7 @@ mod tests {
         assert_eq!(alerts.step(t0 + TICK * 20, conditions(&full), Mode::Always), Some(AlertKind::Vram));
         let banner = alerts.banner(Mode::Always, &diagnose(&full)).unwrap();
         assert_eq!(banner.rows.len(), 3);
-        assert!(banner.rows[0].spans[0].text.starts_with("VRAM NEARLY FULL (9.0 / 15.0 GB)"));
+        assert!(banner.rows[0].spans[0].text.starts_with("VRAM PRESSURE (9.0/15.0 GiB DXGI budget)"));
     }
 
     #[test]
@@ -1631,7 +1631,7 @@ mod tests {
         assert_eq!(
             alert_lines(vram),
             [
-                "VRAM NEARLY FULL (14.6 / 14.8 GB) - FPS drops, stutters & slow/blurry textures".to_owned(),
+                "VRAM PRESSURE (14.6/14.8 GiB DXGI budget) - risk of stutter and blurry textures".to_owned(),
                 "Fix: Press F10 -> lower Texture detail, lower DLSS mode, or lower resolution".to_owned(),
                 format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable"),
             ]
@@ -1694,11 +1694,11 @@ mod tests {
         }
         // A 128 GB card fits with room to spare.
         let big = Diagnosis::VramFull { usage: usage(1279 * GB / 10, 128 * GB), fix }.summary();
-        assert_eq!(big, "VRAM FULL (127.9/128.0 GB) - lower Texture detail or DLSS");
+        assert_eq!(big, "VRAM budget 127.9/128.0 GiB - lower Texture detail or DLSS");
         assert!(big.chars().count() + 4 <= SUMMARY_MOST);
         assert_eq!(
             Diagnosis::VramFull { usage: usage(146 * GB / 10, 148 * GB / 10), fix }.summary(),
-            "VRAM FULL (14.6/14.8 GB) - lower Texture detail or DLSS"
+            "VRAM budget 14.6/14.8 GiB - lower Texture detail or DLSS"
         );
         assert_eq!(Diagnosis::CompilingShaders { left: 42 }.summary(), "Compiling shaders (42 left)");
         // Under the highest cap F10 offers, raising it helps; at it, not.
@@ -1719,6 +1719,20 @@ mod tests {
 
     /// Held by the tests that change the advisor's globals.
     static GLOBALS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn v086_advisor_names_the_dxgi_budget_not_physical_vram() {
+        let s = AdvisorSample { vram: usage(73 * GB / 10, 7 * GB), ..healthy() };
+        let cause = conditions(&s)[AlertKind::Vram as usize].unwrap();
+        let title = &alert_lines(cause)[0];
+        assert!(title.contains("7.3/7.0 GiB DXGI budget"), "{title}");
+        assert!(diagnose(&s).summary().contains("VRAM budget 7.3/7.0 GiB"));
+        // A streaming target can be under pressure even below the budget.
+        let s = AdvisorSample { pressure_level: 2, vram: usage(6 * GB, 7 * GB), ..s };
+        let cause = conditions(&s)[AlertKind::Vram as usize].unwrap();
+        let title = &alert_lines(cause)[0];
+        assert!(title.contains("VRAM PRESSURE") && !title.contains("FULL"));
+    }
 
     #[test]
     fn the_published_summary_moves_the_generation_only_when_it_changes() {

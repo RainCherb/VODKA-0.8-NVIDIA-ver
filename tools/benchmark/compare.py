@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VODKA 0.8.4: compare PresentMon per-frame CSVs. Offline; standard library only."""
+"""VODKA 0.8.6: compare PresentMon per-frame CSVs. Offline; standard library only."""
 import argparse
 import csv
 import io
@@ -12,6 +12,7 @@ from statistics import median
 
 MAX_BYTES = 64 * 1024 * 1024
 FIELDS = ("MsBetweenPresents", "FrameTime", "MsBetweenAppStart")
+DISPLAY = ("DisplayedTime", "MsBetweenDisplayChange")
 BUSY = {"gpu_busy": "MsGPUBusy", "cpu_busy": "MsCPUBusy"}
 NAMES = {
     "frames": "Интервалы",
@@ -24,6 +25,8 @@ NAMES = {
     "p99": "P99, мс",
     "p999": "P99,9, мс",
     "max": "Максимум, мс",
+    "step_p99": "Скачок: P99, мс",
+    "step_max": "Скачок: максимум, мс",
     "ge33": "Кадры ≥33,333 мс",
     "ge50": "Кадры ≥50 мс",
     "ge100": "Кадры ≥100 мс",
@@ -49,7 +52,7 @@ TYPES = {"", "application", "unknown", "none", "na", "n/a", "not set", "notset",
 
 def positive_ms(raw):
     value = float(raw.replace(",", ".")) if NUM.fullmatch(raw) else 0
-    return value if 0 < value < math.inf and math.isfinite(1000 / value) else None
+    return value if 0 < value < 2**53 and math.isfinite(1000 / value) else None
 
 
 def busy_ms(raw):
@@ -57,8 +60,7 @@ def busy_ms(raw):
     # Bound corrupt input to the integer-ms range shared with JavaScript.
     if ZERO.fullmatch(raw):
         return 0.0
-    value = positive_ms(raw)
-    return value if value is not None and value < 2**53 else None
+    return positive_ms(raw)
 
 
 def read_streams(path):
@@ -76,6 +78,8 @@ def read_streams(path):
     if metric is None:
         raise ValueError("Нужен покадровый CSV PresentMon с " + ", ".join(FIELDS) + ".")
     cols = {k: i for i, k in enumerate(names)}
+    display = next((name for name in DISPLAY if name.lower() in cols), None)
+    legacy_dropped = display == "MsBetweenDisplayChange" and "dropped" in cols
     # PresentMon 2.x uses GPUBusy / CPUBusy with FrameTime. Never
     # substitute MsGPUTime, latency, or a percentage for active work.
     busy_cols = {}
@@ -91,6 +95,9 @@ def read_streams(path):
             continue
         if len(row) != len(names):
             raise ValueError(f"Строка {reader.line_num}: число столбцов не совпадает с заголовком.")
+        if row[0].lstrip("\ufeff").strip().lower() == names[0] and all(
+                v.strip().lower() == name for v, name in zip(row[1:], names[1:])):
+            raise ValueError("Повторный заголовок CSV. Сравнивайте каждый заезд в отдельном файле.")
 
         def field(name):
             return row[cols[name]].strip().lower() if name in cols else ""
@@ -102,8 +109,9 @@ def read_streams(path):
             groups[key] = {"pid": key[0], "chain": key[1], "ms": [], "breaks": set(),
                            "invalid": 0, "other": 0, "unknown_type": False,
                            "busy": {k: [] for k in busy_cols},
-                           "display": [] if "displayedtime" in cols else None,
-                           "not_shown": 0, "display_invalid": 0}
+                           "display_metric": display, "display": [] if display else None,
+                           "not_shown": 0 if display == "DisplayedTime" or legacy_dropped else None,
+                           "display_invalid": 0}
         group = groups[key]
         kind = field("frametype")
         if kind not in TYPES:
@@ -119,12 +127,19 @@ def read_streams(path):
         else:
             group["invalid"] += 1
             group["breaks"].add(len(group["ms"]))
-        # DisplayedTime is independent of CPU and Present intervals. NA is
-        # an undisplayed frame, not a zero-length display or a missing draw.
-        if group["display"] is not None:
-            raw = field("displayedtime")
-            if raw in ("na", "n/a"):
+        # A display-change interval describes the previous displayed frame.
+        # An absent predecessor alone does not establish a dropped frame.
+        if display:
+            raw = field(display.lower())
+            unavailable = raw in ("na", "n/a")
+            if legacy_dropped and field("dropped") not in ("0", "1"):
+                group["display_invalid"] += 1
+            elif legacy_dropped and field("dropped") == "1":
                 group["not_shown"] += 1
+            elif unavailable and display == "DisplayedTime":
+                group["not_shown"] += 1
+            elif unavailable or (legacy_dropped and not group["display"] and ZERO.fullmatch(raw)):
+                continue
             elif (duration := positive_ms(raw)) is not None:
                 group["display"].append(duration)
             else:
@@ -140,7 +155,10 @@ def stats(times, breaks=()):
     # run; a different swapchain interleaved into the same file does not.
     starts = 0
     current = longest = 0.0
+    steps = []
     for i, ms in enumerate(times):
+        if i and i not in breaks:
+            steps.append(abs(ms - times[i - 1]))
         if i in breaks or ms < 50:
             current = 0.0
         if ms >= 50:
@@ -148,6 +166,7 @@ def stats(times, breaks=()):
             current += ms
             longest = max(longest, current)
     ordered = sorted(times)
+    steps.sort()
     n = len(ordered)
     if n < 100:
         raise ValueError("Меньше 100 пригодных интервалов. Запишите более длинный фрагмент.")
@@ -170,6 +189,8 @@ def stats(times, breaks=()):
         "low1": low(100), "low01": low(1000), "p50": median(ordered),
         "p95": percentile(950), "p99": percentile(990),
         "p999": percentile(999) if n >= 1000 else None,
+        "step_p99": steps[(len(steps) * 99 + 99) // 100 - 1] if len(steps) >= 100 else None,
+        "step_max": steps[-1] if steps else None,
         "max": ordered[-1], "ge33": g33, "ge50": g50, "ge100": g100,
         "rate33": 60000 * g33 / total, "rate50": 60000 * g50 / total, "rate100": 60000 * g100 / total,
         "episodes50": starts, "episode_rate50": 60000 * starts / total, "longest50": longest,
@@ -183,7 +204,8 @@ def display_stats(group):
     if durations is None or group["display_invalid"]:
         return result
     skipped = group["not_shown"]
-    result["display_missing_pct"] = 100 * skipped / (len(durations) + skipped)
+    if skipped is not None:
+        result["display_missing_pct"] = 100 * skipped / (len(group["ms"]) + group["invalid"])
     if len(durations) >= 100:
         shown = stats(durations)
         result["display_fps"] = shown["fps"]
@@ -219,6 +241,7 @@ def analyze(path, stream=0):
                 metrics[key + "_p99"] = ordered[(len(ordered) * 99 + 99) // 100 - 1]
     return {"metric": metric, "missing": missing, "pid": selected["pid"], "chain": selected["chain"],
             "invalid": selected["invalid"], "unknown_type": selected["unknown_type"],
+            "display_metric": selected["display_metric"], "display_samples": len(selected["display"] or []),
             "display_invalid": selected["display_invalid"], "busy_invalid": busy_invalid, "metrics": metrics}
 
 
@@ -243,15 +266,22 @@ def summarize(runs):
         warnings.append("Для 0,1% low и P99,9 во всех записях нужно от 1000 интервалов.")
     if any(r["unknown_type"] for r in runs):
         warnings.append("FrameType отсутствует или неизвестен. Проверьте вручную, что генерация кадров выключена.")
+    display_sources = {r["display_metric"] for r in runs if r["display_metric"]}
+    if len(display_sources) > 1:
+        warnings.append("Разные источники показа: сводные показатели экрана не сравниваются.")
     if any(r["display_invalid"] for r in runs):
-        warnings.append("В DisplayedTime есть некорректные значения. Для этой записи показ не оценивается.")
+        warnings.append("В данных показа есть некорректные значения. Для этой записи показ не оценивается.")
     if any(r["metrics"]["display_fps"] is None for r in runs):
-        warnings.append("Для оценки показа нужны минимум 100 положительных значений DisplayedTime в каждой записи.")
+        warnings.append("Для оценки показа нужно от 100 интервалов DisplayedTime или MsBetweenDisplayChange в каждой записи.")
     for key, name in BUSY.items():
         if any(key in r["busy_invalid"] for r in runs) and any(r["busy_invalid"].get(key) != 0 for r in runs):
             warnings.append(f"{name}: нет столбца или есть пропуски. Для сравнения нужны данные на каждом пригодном интервале.")
     summary, paired = {}, {}
     for key in NAMES:
+        if key.startswith("display_") and len(display_sources) > 1:
+            summary[key] = {"a": None, "b": None, "delta": None}
+            paired[key] = {"deltas": [None] * (len(runs) // 2), "median": None}
+            continue
         a, b = ([r["metrics"][key] for r in runs[i::2]] for i in (0, 1))
         x, y = (median(v) if None not in v else None for v in (a, b))
         summary[key] = {"a": x, "b": y, "delta": y - x if None not in (x, y) else None}
@@ -290,7 +320,8 @@ def main():
     print(f"VODKA A/B · {report['metric']} · медианы по сериям · пар: {len(runs)//2}")
     for i, r in enumerate(runs):
         print(f"{'AB'[i%2]}{1+i//2}: PID {r['pid'] or '?'}, цепочка {r['chain'] or '?'}, "
-              f"пропущено {r['invalid']}, FPS {r['metrics']['fps']:.2f}")
+              f"пропущено {r['invalid']}, FPS {r['metrics']['fps']:.2f}, "
+              f"показ: {r['display_metric'] or 'н/д'} ({r['display_samples']})")
     print(f"{'Показатель':<22} {'A':>12} {'B':>12} {'B минус A':>12} {'Δ по парам':>12}")
     for key, vals in report["median_of_runs"].items():
         cells = ["н/д" if n is None else f"{n:+.2f}" if k == "delta" else f"{n:.2f}" for k, n in vals.items()]
@@ -299,7 +330,8 @@ def main():
         print(f"{NAMES[key]:<22} " + " ".join(f"{cell:>12}" for cell in cells))
     for warning in report["warnings"]:
         print("! " + warning)
-    print("Δ по парам = медиана разностей Bᵢ–Aᵢ. Показ рассчитан отдельно по DisplayedTime, не по Present.")
+    print("Δ по парам = медиана разностей Bᵢ–Aᵢ. Скачок — разница соседних интервалов по модулю.")
+    print("Показ рассчитан отдельно от Present. Без DisplayedTime или Dropped доля непоказанных кадров неизвестна.")
     if any(r["busy_invalid"] for r in runs):
         print("Busy: время работы на кадр, не интервал кадра и не загрузка в %. CPU и GPU могут работать параллельно.")
 

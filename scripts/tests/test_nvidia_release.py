@@ -3,8 +3,12 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +18,7 @@ spec = importlib.util.spec_from_file_location("gate", Path(__file__).parents[1] 
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 PREFIX = b"0123456789ab"
-VERSION = (0, 8, 4)
+VERSION = (0, 8, 6)
 STAMP = PREFIX + b"-20261215052000"
 RUNTIME = b" ".join((gate.LATEWARP_BASE, gate.LATEWARP_PIN, b"nvngx_latewarp.dll"))
 INSTALLER = b"DLSSLATEWARP " + RUNTIME + b"\n"
@@ -69,25 +73,33 @@ class PortableGate(unittest.TestCase):
         self.root = Path(temp.name)
         pcsetup = self.root / "launcher/src-tauri/src/pcsetup.rs"
         pcsetup.parent.mkdir(parents=True)
-        self.files = dict.fromkeys((
-            "LICENSE", "README.md", "CHANGELOG.md", "Check-Running.ps1", "Verify-Portable.ps1",
-            "START-RU.txt", "docs/release-rtx-ru.md", "scripts/get-runtimes.ps1",
-            "tools/benchmark/Compare-Frames.html", "tools/benchmark/README-RU.txt", "tools/benchmark/compare.py",
-        ), b"fixture")
-        self.installer = self.root / "scripts/get-runtimes.ps1"
-        self.installer.parent.mkdir()
-        self.installer.write_bytes(INSTALLER)
+        self.files = dict.fromkeys(gate.PORTABLE_SOURCES, b"fixture\n")
+        self.files["START-RU.txt"] = b"VODKA v0.8.6 - NVIDIA ver.  |  Windows x64\n"
+        self.files["CHANGELOG.md"] = b"## 0.8.6\n"
+        self.files["scripts/get-runtimes.ps1"] = INSTALLER
+        for name, path in gate.PORTABLE_SOURCES.items():
+            dest = self.root / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(self.files[name])
         self.files["scripts/get-runtimes.ps1"] = INSTALLER.replace(b"\n", b"\r\n")
         self.files["vodka.exe"] = image()
         self.files["vodka-launcher.exe"] = image(True)
         self.files["vodka-portable.txt"] = b""
-        self.shader = "shader-replace/0123456789abcdef.compute.dxil"
-        self.files[self.shader] = b"fixture DXIL"
-        pin = sha(b"0123456789abcdef.compute.dxil\0" + hashlib.sha256(self.files[self.shader]).digest())
-        pcsetup.write_text(f'const SHADER_PACK_SHA256: &str = "{pin}";\n', encoding="utf-8")
+        self.shader = "shader-replace/0000000000000000.compute.dxil"
+        for index in range(182):
+            ext = "dxil" if index < 96 else "views"
+            self.files[f"shader-replace/{index:016x}.compute.{ext}"] = b"fixture shader"
+        self.pin_shaders()
 
-    def pack(self, *, inner=None):
-        archive = self.root / gate.ARCHIVE
+    def pin_shaders(self):
+        pin = hashlib.sha256()
+        for name in sorted(n for n in self.files if n.startswith("shader-replace/")):
+            pin.update(name.removeprefix("shader-replace/").encode() + b"\0" + hashlib.sha256(self.files[name]).digest())
+        pcsetup = self.root / "launcher/src-tauri/src/pcsetup.rs"
+        pcsetup.write_text(f'const SHADER_PACK_SHA256: &str = "{pin.hexdigest()}";\n', encoding="utf-8")
+
+    def pack(self, *, inner=None, dist=None):
+        archive = (dist or self.root) / gate.ARCHIVE
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             for name, data in self.files.items():
                 z.writestr(name, data)
@@ -95,7 +107,7 @@ class PortableGate(unittest.TestCase):
                 managed = sorted(self.files.keys() - gate.BOOTSTRAP)
                 inner = "".join(f"{sha(self.files[n])}  {n}\n" for n in managed)
             z.writestr(gate.SUMS, inner)
-        (self.root / gate.SUMS).write_bytes(f"{sha(archive.read_bytes())}  {gate.ARCHIVE}\n".encode())
+        (archive.parent / gate.SUMS).write_bytes(f"{sha(archive.read_bytes())}  {gate.ARCHIVE}\n".encode())
 
     def check(self):
         with patch.object(gate, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
@@ -104,6 +116,92 @@ class PortableGate(unittest.TestCase):
     def test_native_pair(self):
         self.pack()
         self.check()
+
+    def test_release_entry_point_checks_commit_tag_and_start_guide(self):
+        # A tiny isolated Git checkout exercises the same command line used in
+        # CI. The synthetic PE files below are deliberately never launched.
+        script = self.root / "scripts/check-nvidia-release.py"
+        shutil.copyfile(gate.__file__, script)
+        for base, name in (("apps/larp", "larp"), ("launcher/src-tauri", "larp-launcher")):
+            (self.root / base).mkdir(parents=True, exist_ok=True)
+            meta = f'name = "{name}"\nversion = "0.8.6"\n'
+            (self.root / base / "Cargo.toml").write_text("[package]\n" + meta)
+            lock = self.root if name == "larp" else self.root / base
+            (lock / "Cargo.lock").write_text("[[package]]\n" + meta)
+        for path in ("launcher/package.json", "launcher/src-tauri/tauri.conf.json"):
+            (self.root / path).write_text('{"version":"0.8.6"}')
+        (self.root / ".gitignore").write_text("/dist/\n")
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
+
+        git("init", "--quiet")
+        git("config", "core.autocrlf", "false")
+        git("add", ".")
+        git("-c", "user.name=Release QA", "-c", "user.email=qa@example.invalid",
+            "commit", "--quiet", "--no-gpg-sign", "-m", "Release fixture")
+        head = git("rev-parse", "HEAD")
+        git("-c", "tag.gpgSign=false", "tag", "v0.8.6")
+        stamp = head[:12].encode() + STAMP[12:]
+        self.files["vodka.exe"] = image(stamp=stamp)
+        self.files["vodka-launcher.exe"] = image(True, stamp)
+        dist = self.root / "dist"
+        dist.mkdir()
+        self.pack(dist=dist)
+
+        def run(sha, tag="v0.8.6"):
+            return subprocess.run([sys.executable, "-B", str(script), "--repo", gate.REPO, "--tag", tag],
+                                  cwd=self.root, env={**os.environ, "GITHUB_SHA": sha},
+                                  capture_output=True, text=True)
+
+        result = run(head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("207 files", result.stdout)
+        self.assertIn("workflow commit", run("0" * 40).stderr)
+        self.assertNotEqual(run(head, "v0.8.7").returncode, 0)
+        (self.root / "docs/START-RU.txt").write_text("VODKA v0.8.5 - NVIDIA ver.")
+        git("-c", "user.name=Release QA", "-c", "user.email=qa@example.invalid",
+            "commit", "-am", "Stale start guide", "--quiet", "--no-gpg-sign")
+        head = git("rev-parse", "HEAD")
+        self.assertIn("Tag is not at HEAD", run(head).stderr)
+        git("tag", "-d", "v0.8.6")
+        self.assertIn("START-RU.txt version mismatch", run(head).stderr)
+
+    def test_no_missing_or_retired_managed_files_with_fresh_checksums(self):
+        for name in ("licenses/Archivo-OFL.txt", "licenses/Opus-COPYING.txt", "linux/common.sh"):
+            with self.subTest(name=name), patch.dict(self.files):
+                del self.files[name]
+                self.pack()
+                with self.assertRaisesRegex(ValueError, "Missing portable files"):
+                    self.check()
+        self.files["licenses/GCC-runtime.txt"] = b"obsolete"
+        self.pack()
+        with self.assertRaisesRegex(ValueError, "Unexpected bundled files"):
+            self.check()
+
+    def test_managed_text_matches_source_not_just_the_adjacent_manifest(self):
+        for name in ("Check-Running.ps1", "Verify-Portable.ps1", "tools/benchmark/compare.py",
+                     "licenses/VI-Ultrawide-CREDITS.txt", "docs/release-rtx-ru.md", "linux/run.sh"):
+            with self.subTest(name=name), patch.dict(self.files, {name: b"old version"}):
+                self.pack()
+                with self.assertRaisesRegex(ValueError, "differs from checkout"):
+                    self.check()
+        self.files["README.md"] = b"fixture\r\n"
+        self.pack()
+        self.check()
+        self.files["linux/run.sh"] = b"fixture\r\n"
+        self.pack()
+        with self.assertRaisesRegex(ValueError, "differs from checkout"):
+            self.check()
+
+    def test_shader_counts_remain_required_even_if_the_fingerprint_is_changed(self):
+        del self.files[self.shader]
+        for extra in ({}, {"shader-replace/ffffffffffffffff.pixel.views": b"metadata"}):
+            with self.subTest(extra=extra), patch.dict(self.files, extra):
+                self.pin_shaders()
+                self.pack()
+                with self.assertRaisesRegex(ValueError, "96 DXIL"):
+                    self.check()
 
     def test_both_frame_warp_installers_must_carry_the_reviewed_runtime(self):
         for name, kind in [("vodka-launcher.exe", "launcher"), ("scripts/get-runtimes.ps1", "script")]:

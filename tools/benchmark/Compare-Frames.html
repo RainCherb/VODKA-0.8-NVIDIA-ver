@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
-<title>VODKA 0.8.4 • Сравнение кадров</title>
+<title>VODKA 0.8.6 • Сравнение кадров</title>
 <style>
 *{box-sizing:border-box}html{background:#0d1218;color:#eff4fa;color-scheme:dark;font:16px/1.5 system-ui,sans-serif}
 body{max-width:970px;margin:auto;padding:28px 20px 60px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(25px,4vw,36px);line-height:1.2;letter-spacing:-.03em}h2{font-size:20px}
@@ -25,7 +25,7 @@ summary{cursor:pointer;color:#d9e7fa;font-weight:600}li{margin:6px 0;overflow-wr
 </head>
 <body>
 <header>
-<b>VODKA 0.8.4 &nbsp; / &nbsp; ЛОКАЛЬНЫЙ АНАЛИЗ</b>
+<b>VODKA 0.8.6 &nbsp; / &nbsp; ЛОКАЛЬНЫЙ АНАЛИЗ</b>
 <h1>Сравнение времени кадра</h1>
 <p>Выберите покадровые CSV из PresentMon. Файлы обрабатываются в браузере и никуда не отправляются.</p>
 </header>
@@ -39,8 +39,8 @@ summary{cursor:pointer;color:#d9e7fa;font-weight:600}li{margin:6px 0;overflow-wr
 </ol>
 </details>
 <div class="grid">
-<section class="box"><label><strong>A &nbsp;·&nbsp; Базовая версия</strong>VODKA 0.8.3<br><input type="file" id="a" accept=".csv,text/csv" multiple aria-label="CSV базовой версии"></label><div id="aChoices"></div></section>
-<section class="box"><label><strong>B &nbsp;·&nbsp; Новая версия</strong>VODKA 0.8.4<br><input type="file" id="b" accept=".csv,text/csv" multiple aria-label="CSV новой версии"></label><div id="bChoices"></div></section>
+<section class="box"><label><strong>A &nbsp;·&nbsp; Базовая версия</strong>Например, VODKA 0.8.5<br><input type="file" id="a" accept=".csv,text/csv" multiple aria-label="CSV базовой версии"></label><div id="aChoices"></div></section>
+<section class="box"><label><strong>B &nbsp;·&nbsp; Новая версия</strong>Например, VODKA 0.8.6<br><input type="file" id="b" accept=".csv,text/csv" multiple aria-label="CSV новой версии"></label><div id="bChoices"></div></section>
 </div>
 <p role="status" id="status">Для начала выберите файлы A и B.</p>
 <section class="sheet" hidden id="results">
@@ -60,7 +60,8 @@ summary{cursor:pointer;color:#d9e7fa;font-weight:600}li{margin:6px 0;overflow-wr
 <p>Предпочтительный столбец: <code>MsBetweenPresents</code>. Если его нет, используются <code>FrameTime</code> или <code>MsBetweenAppStart</code>. Смешивать столбцы нельзя. Это темп вызовов Present либо кадров приложения, не измерение частоты экрана.</p>
 <p>Средний FPS равен 1000, делённым на среднее время кадра в мс. «1% low» и «0,1% low» используют среднее время самых долгих 1% и 0,1% интервалов (количество округляется вверх). P95 и P99 берутся по ближайшему рангу. От 1000 интервалов доступны P99,9 и 0,1% low.</p>
 <p>Серия — один или несколько подряд идущих интервалов ≥50 мс. Четыре подряд по 80 мс дают одну серию длительностью 320 мс. Интервалы ≥33,333 мс считаются отдельно: при 60 FPS это два кадровых бюджета. Некорректная запись прерывает серию.</p>
-<p>«Показ» — отдельный расчёт по положительным <code>DisplayedTime</code>; NA означает непоказанный кадр. Не исключайте их при захвате. При отсутствии поля или недостатке наблюдений выводится «н/д».</p>
+<p>Скачок — разница соседних интервалов по модулю: при переходе от 10 к 90 мс он равен 80 мс. Пропуски разрывают последовательность. Для P99 скачков нужно от 100 соседних пар.</p>
+<p>«Показ» считается отдельно по <code>DisplayedTime</code> или, если его нет, по <code>MsBetweenDisplayChange</code>. Нужно от 100 положительных интервалов одного формата. Только NA в первом поле или явный флаг <code>Dropped=1</code> во втором формате означает непоказанный кадр. Без таких данных доля непоказанных кадров неизвестна.</p>
 <p><code>MsGPUBusy</code> — время, когда хотя бы один движок GPU выполнял работу процесса. <code>MsCPUBusy</code> — время работы CPU до Present. В формате 2.x с FrameTime используются GPUBusy и CPUBusy. Ноль допустим. Если для пригодного интервала нет значения, отключается только соответствующий показатель Busy в этой записи. FPS рассчитывается как обычно.</p>
 <p>A и B — медианы по записям. Для Δ сверьте пары в списке ниже. Качество изображения и причину задержек по CSV определить нельзя.</p>
 </details>
@@ -78,6 +79,8 @@ const names={
   "p99": "P99, мс",
   "p999": "P99,9, мс",
   "max": "Максимум, мс",
+  "step_p99": "Скачок: P99, мс",
+  "step_max": "Скачок: максимум, мс",
   "ge33": "Кадры ≥33,333 мс",
   "ge50": "Кадры ≥50 мс",
   "ge100": "Кадры ≥100 мс",
@@ -99,6 +102,7 @@ const names={
 const busyFields={gpu_busy:"MsGPUBusy",cpu_busy:"MsCPUBusy"};
 const validTypes=new Set(["","application","unknown","none","na","n/a","not set","notset","0","1"]);
 const numeric=/^[+]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:e[+-]?[0-9]+)?$/i;
+const zero=/^[+]?(?:0+(?:[.,]0*)?|[.,]0+)(?:e[+-]?[0-9]+)?$/i;
 const fail=message=>{throw new Error(message)};
 const write=(parent,tag,text)=>{const el=document.createElement(tag);el.textContent=text;parent.appendChild(el);return el};
 const num=x=>x==null?"н/д":x.toLocaleString("ru-RU",{maximumFractionDigits:2});
@@ -123,12 +127,10 @@ function* rows(text,delimiter){
 }
 function positiveMs(raw){
   const v=numeric.test(raw)?Number(raw.replace(",",".")):0;
-  return v>0&&Number.isFinite(v)&&Number.isFinite(1000/v)?v:null;
+  return v>0&&v<=Number.MAX_SAFE_INTEGER&&Number.isFinite(1000/v)?v:null;
 }
 function busyMs(raw){
-  if(/^[+]?(?:0+(?:[.,]0*)?|[.,]0+)(?:e[+-]?[0-9]+)?$/i.test(raw))return 0;
-  const v=positiveMs(raw);
-  return v!=null&&v<=Number.MAX_SAFE_INTEGER?v:null;
+  return zero.test(raw)?0:positiveMs(raw);
 }
 function parse(text){
   text=text.replace(/^\uFEFF/,"");
@@ -138,6 +140,8 @@ function parse(text){
   const metric=["MsBetweenPresents","FrameTime","MsBetweenAppStart"].find(k=>keys.includes(k.toLowerCase()));
   if(!metric)fail("Нужен покадровый CSV с MsBetweenPresents, FrameTime или MsBetweenAppStart.");
   const cols=new Map(keys.map((k,i)=>[k,i])),missing=["application","processid","swapchainaddress"].filter(k=>!cols.has(k));
+  const display=["DisplayedTime","MsBetweenDisplayChange"].find(k=>cols.has(k.toLowerCase()))||null;
+  const legacyDropped=display==="MsBetweenDisplayChange"&&cols.has("dropped");
   const busyCols=[];
   for(const [key,name] of Object.entries(busyFields)){
     const col=name.toLowerCase();
@@ -148,12 +152,14 @@ function parse(text){
   for(const row of lines){
     if(row.length===1&&!row[0].trim())continue;
     if(row.length!==keys.length)fail("Число столбцов не совпадает с заголовком.");
+    if(row.every((v,i)=>v.trim().toLowerCase()===keys[i]))fail("Повторный заголовок CSV. Сравнивайте каждый заезд в отдельном файле.");
     const get=k=>(row[cols.get(k)]||"").trim().toLowerCase();
     if(cols.has("application")&&get("application").split(/[\\/]/).pop()!=="vodka.exe")continue;
     const pid=get("processid"),chain=get("swapchainaddress"),key=JSON.stringify([pid,chain]);
     if(!groups.has(key))groups.set(key,{pid,chain,ms:[],breaks:new Set(),invalid:0,other:0,
       busy:Object.fromEntries(busyCols.map(([name])=>[name,[]])),
-      unknown_type:false,display:cols.has("displayedtime")?[]:null,not_shown:0,display_invalid:0});
+      unknown_type:false,display_metric:display,display:display?[]:null,
+      not_shown:display==="DisplayedTime"||legacyDropped?0:null,display_invalid:0});
     const g=groups.get(key),kind=get("frametype"),v=positiveMs(get(metric.toLowerCase()));
     if(!validTypes.has(kind))g.other++;
     if(kind!=="application"&&kind!=="1")g.unknown_type=true;
@@ -165,8 +171,11 @@ function parse(text){
       }
     }else {g.invalid++;g.breaks.add(g.ms.length)}
     if(g.display!=null){
-      const raw=get("displayedtime"),duration=positiveMs(raw);
-      if(raw==="na"||raw==="n/a")g.not_shown++;
+      const raw=get(display.toLowerCase()),duration=positiveMs(raw),unavailable=raw==="na"||raw==="n/a";
+      if(legacyDropped&&!["0","1"].includes(get("dropped")))g.display_invalid++;
+      else if(legacyDropped&&get("dropped")==="1")g.not_shown++;
+      else if(unavailable&&display==="DisplayedTime")g.not_shown++;
+      else if(unavailable||(legacyDropped&&!g.display.length&&zero.test(raw)))continue;
       else if(duration!=null)g.display.push(duration);
       else g.display_invalid++;
     }
@@ -176,7 +185,9 @@ function parse(text){
 }
 function stats(times,breaks=new Set()){
   let episodes50=0,current=0,longest50=0;
+  const steps=[];
   times.forEach((v,i)=>{
+    if(i&&!breaks.has(i))steps.push(Math.abs(v-times[i-1]));
     if(v<50||breaks.has(i))current=0;
     if(v>=50){
       if(!current)episodes50++;
@@ -185,6 +196,7 @@ function stats(times,breaks=new Set()){
     }
   });
   const a=times.slice().sort((a,b)=>a-b),n=a.length;
+  steps.sort((a,b)=>a-b);
   if(n<100)fail("Меньше 100 пригодных интервалов. Запишите более длинный фрагмент.");
   function sum(count){
     let value=0,carry=0;
@@ -197,13 +209,15 @@ function stats(times,breaks=new Set()){
   const ge33=a.filter(v=>v>=33.333).length,ge50=a.filter(v=>v>=50).length,ge100=a.filter(v=>v>=100).length;
   return {frames:n,seconds:total/1000,fps:1000*n/total,low1:low(100),low01:low(1000),p50:median(a),
     p95:pct(950),p99:pct(990),p999:n<1000?null:pct(999),max:a[n-1],ge33,ge50,ge100,
+    step_p99:steps.length>=100?steps[Math.ceil(steps.length*99/100)-1]:null,
+    step_max:steps.length?steps[steps.length-1]:null,
     rate33:60000*ge33/total,rate50:60000*ge50/total,rate100:60000*ge100/total,
     episodes50,episode_rate50:60000*episodes50/total,longest50,time50:sum(ge50)/total*60000};
 }
 function displayStats(g){
   const result={display_fps:null,display_p99:null,display_missing_pct:null};
   if(g.display==null||g.display_invalid)return result;
-  result.display_missing_pct=100*g.not_shown/(g.display.length+g.not_shown);
+  if(g.not_shown!=null)result.display_missing_pct=100*g.not_shown/(g.ms.length+g.invalid);
   if(g.display.length>=100){
     const shown=stats(g.display);
     result.display_fps=shown.fps;
@@ -229,6 +243,7 @@ function analyze(source,index){
     }
   }
   return {metric,missing,pid:g.pid,chain:g.chain,invalid:g.invalid,unknown_type:g.unknown_type,
+    display_metric:g.display_metric,display_samples:g.display?.length||0,
     display_invalid:g.display_invalid,busy_invalid,metrics};
 }
 function summarize(runs){
@@ -242,14 +257,21 @@ function summarize(runs){
   if(runs.some(r=>r.missing.length))warnings.push("Не все идентификаторы потока доступны. Убедитесь, что записана только игра.");
   if(runs.some(r=>r.metrics.frames<1000))warnings.push("Для 0,1% low и P99,9 во всех записях нужно от 1000 интервалов.");
   if(runs.some(r=>r.unknown_type))warnings.push("FrameType отсутствует или неизвестен. Проверьте вручную, что генерация кадров выключена.");
-  if(runs.some(r=>r.display_invalid))warnings.push("В DisplayedTime есть некорректные значения. Для этой записи показ не оценивается.");
-  if(runs.some(r=>r.metrics.display_fps==null))warnings.push("Для оценки показа нужны минимум 100 положительных значений DisplayedTime в каждой записи.");
+  const displaySources=new Set(runs.map(r=>r.display_metric).filter(Boolean));
+  if(displaySources.size>1)warnings.push("Разные источники показа: сводные показатели экрана не сравниваются.");
+  if(runs.some(r=>r.display_invalid))warnings.push("В данных показа есть некорректные значения. Для этой записи показ не оценивается.");
+  if(runs.some(r=>r.metrics.display_fps==null))warnings.push("Для оценки показа нужно от 100 интервалов DisplayedTime или MsBetweenDisplayChange в каждой записи.");
   for(const [key,name] of Object.entries(busyFields)){
     if(runs.some(r=>key in r.busy_invalid)&&runs.some(r=>r.busy_invalid[key]!==0))
       warnings.push(name+": нет столбца или есть пропуски. Для сравнения нужны данные на каждом пригодном интервале.");
   }
   const paired={},complete=values=>values.includes(null)?null:median(values);
   for(const key of Object.keys(names)){
+    if(key.startsWith("display_")&&displaySources.size>1){
+      summary[key]={a:null,b:null,delta:null};
+      paired[key]={deltas:Array(runs.length/2).fill(null),median:null};
+      continue;
+    }
     const [left,right]=[0,1].map(side=>runs.filter((_,i)=>i%2===side).map(v=>v.metrics[key]));
     const a=complete(left),b=complete(right);
     summary[key]={a,b,delta:a==null||b==null?null:b-a};
@@ -288,7 +310,7 @@ function render(result){
   const list=byId("details");list.replaceChildren();
   result.runs.forEach((r,i)=>{
     const m=r.metrics,tag="AB"[i%2]+(1+Math.floor(i/2)),file=byId("ab"[i%2]).files[Math.floor(i/2)];
-    write(list,"li",tag+" · "+file.name+": "+num(m.seconds)+" с, "+num(m.fps)+" FPS, 1% low "+num(m.low1)+", P99 "+num(m.p99)+" мс, серий ≥50 мс: "+num(m.episodes50)+", максимум "+num(m.longest50)+" мс. Пропущено: "+r.invalid+".");
+    write(list,"li",tag+" · "+file.name+": "+num(m.seconds)+" с, "+num(m.fps)+" FPS, 1% low "+num(m.low1)+", P99 "+num(m.p99)+" мс, серий ≥50 мс: "+num(m.episodes50)+", максимум "+num(m.longest50)+" мс. Пропущено: "+r.invalid+". Показ: "+(r.display_metric||"н/д")+" ("+num(r.display_samples)+").");
   });
   byId("results").hidden=false;
 }

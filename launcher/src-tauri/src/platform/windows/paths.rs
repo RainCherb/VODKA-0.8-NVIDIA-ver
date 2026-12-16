@@ -178,10 +178,19 @@ pub(crate) fn external_core(paths: &Paths) -> Option<String> {
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
-    let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-    [root.join("shader-replace"), source_shaders]
-        .into_iter()
-        .find(|p| p.is_dir())
+    let beside = root.join("shader-replace");
+    if beside.is_dir() {
+        return Some(beside);
+    }
+    // Never use the build machine's uncompiled shaders/replace sources.
+    // In a local Cargo target/<triple>/<profile> build, larp's build.rs
+    // produces DXIL in target/shader-replace instead of staging it beside us.
+    let target = root.ancestors().nth(2)?;
+    if env!("VODKA_BUILD_ID") == "dev" && target.ends_with("target") {
+        let compiled = target.join("shader-replace");
+        return compiled.is_dir().then_some(compiled);
+    }
+    None
 }
 
 pub(crate) use crate::config::validate_path as check_path;

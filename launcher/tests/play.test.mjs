@@ -116,6 +116,51 @@ test('Play when done is consumed once and only a successful current run establis
   assert.equal(s.shadersReady(), false)
 })
 
+test('shader summary and ready badge follow the same inputs, including unsaved cache edits', () => {
+  const s = fixture()
+  s.firstRunPending = false
+  const panel = s.elements['shader-result'] = {}
+  const text = s.elements['shader-result-text'] = {}
+  s.beginPreparation()
+  s.process = { kind: 'shaders', active: false }
+  s.shaderStats.ingest('prepared 5/5 shaders (5 cached, 0 newly translated, 3 pipelines, 0 skipped)')
+  s.finishPreparation()
+  s.shaderResult = { interrupted: false }
+  const check = ready => {
+    s.updateShaderDrawer()
+    assert.equal(s.shadersReady(), ready)
+    assert.equal(panel.hidden, !ready)
+    if (ready) assert.match(text.textContent, /Cached 5/)
+    else assert.equal(text.textContent, '')
+  }
+  check(true)
+  s.values.frame_rate = '60'
+  check(true)
+  for (const [target, key, value] of [
+    [s.config.paths, 'cacheDir', 'other'], [s.config.paths, 'larpExe', 'other.exe'],
+    [s.config.paths, 'shaderReplace', 'other-pack'], [s.config.launch, 'prepareMode', 'fast'],
+    [s.values, 'heat_haze', 'off'], [s, 'cacheEdit', { value: 'typing' }],
+    [s, 'cacheWrite', { value: 'pending' }],
+  ]) {
+    const original = target[key]
+    target[key] = value
+    check(false)
+    target[key] = original
+    check(true)
+  }
+  s.config.paths.cacheDir = 'different'
+  s.shaderResult.interrupted = true
+  s.updateShaderDrawer()
+  assert.equal(panel.hidden, false)
+  assert.match(text.textContent, /incomplete/)
+  s.shaderStats = new ShaderStats()
+  s.shaderStats.ingest('programs 4 translated of 5')
+  s.shaderResult.interrupted = false
+  s.updateShaderDrawer()
+  assert.equal(panel.hidden, false)
+  assert.match(text.textContent, /Translated 4/)
+})
+
 test('cancelling, failure, compatibility, incomplete output and changed paths never auto-launch', () => {
   for (const change of [
     s => { s.process.cancelled = true }, s => { s.process.failed = true }, s => { s.stopping = true },

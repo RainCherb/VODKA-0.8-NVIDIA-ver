@@ -3,7 +3,7 @@ name: Windows MSVC candidate
 on:
   workflow_dispatch:
   push:
-    branches: [build/msvc-085]
+    branches: [build/msvc-086]
 
 # No PR triggers, upload credentials, publishing or release permissions.
 permissions:
@@ -13,30 +13,37 @@ concurrency:
   group: msvc-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: pwsh
+env:
+  COREPACK_ENABLE_AUTO_PIN: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+# Keep test outputs and caches off the release machine. Both jobs build
+# from the same commit, independently, before the final candidate can exist.
 jobs:
-  portable:
+  validate:
     if: github.repository_id == '1497128153' && github.repository_owner_id == '175259375'
     runs-on: windows-2025
-    timeout-minutes: 100
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      COREPACK_ENABLE_AUTO_PIN: "0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_TERM_COLOR: never
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Check Windows x64 toolchain and install pinned pnpm
+      - &toolchain
+        name: Check Windows x64 toolchain and install pinned pnpm
         run: |
           $rust = rustc -vV
           if ($LASTEXITCODE -ne 0 -or $rust -cnotcontains 'host: x86_64-pc-windows-msvc') {
@@ -45,8 +52,8 @@ jobs:
           $rust
           npm install --global pnpm@11.21.0 --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'pnpm installation failed.' }
-          pnpm --version
-          if ($LASTEXITCODE -ne 0) { throw 'pnpm failed to start.' }
+          $pnpmVersion = pnpm --version
+          if ($LASTEXITCODE -ne 0 -or $pnpmVersion -cne '11.21.0') { throw 'Wrong pnpm version.' }
       - name: Test release contract and launcher
         run: |
           python -B scripts/tests/test_nvidia_release.py
@@ -64,14 +71,14 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Test native launcher identity and 0.8.4 upgrade handoff
+      - name: Test native identity, launcher logs, update handoff, backups and rollback
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
-          $tests = cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- v085_ --test-threads=1 --format pretty
+          $tests = cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- v085_ v086_ --test-threads=1 --format pretty
           $exitCode = $LASTEXITCODE
           $tests
-          if ($exitCode -ne 0) { throw 'The Windows v0.8.5 identity tests failed.' }
+          if ($exitCode -ne 0) { throw 'Native launcher tests failed.' }
           $required = @(
             'v085_portable_process_sets_the_edition_app_id',
             'v085_shell_link_has_the_launcher_app_id_icon_and_working_directory',
@@ -79,18 +86,24 @@ jobs:
             'v085_ordinary_launch_ignores_shared_identity_but_updates_consume_exact_tickets',
             'v085_rollback_reserves_only_the_pre_split_namespace',
             'v085_fresh_zip_never_silently_selects_the_other_runner_or_data',
-            'v085_update_copies_only_a_matching_profile_and_never_replaces_one'
+            'v085_update_copies_only_a_matching_profile_and_never_replaces_one',
+            'v086_custom_shader_diagnostics',
+            'v086_shared_launcher_cases',
+            'v086_fit_stamp_uses_saved_features_and_is_quiet_with_headroom',
+            'v086_only_explicitly_disabled_hags_offers_an_admin_fix',
+            'v086_launch_and_setup_resolve_the_same_shader_pack',
+            'v086_log_batch_is_visible_before_ui',
+            'v086_log_rotation_preserves_last_operation',
+            'v086_update_checks_lease_before_backup_and_keeps_it_through_restart',
+            'v086_legacy_rollback_refuses_to_change_profile',
+            'v086_rollback_reads_bom_profile_without_migrating_it',
+            'v086_update_does_not_snapshot_a_linked_data_dir_or_ancestor',
+            'v086_sparse_import_preserves_omitted_player_in_each_profile_and_title',
+            'v086_sparse_import_honors_incoming_player_and_committed_deletion'
           )
           foreach ($case in $required) {
             if (-not ($tests -cmatch "^test .*::${case} \.\.\. ok$")) { throw "Required test did not pass: $case" }
           }
-      - name: Stage only the exact pinned shader set
-        run: |
-          $source = Join-Path $env:RUNNER_TEMP 'upstream-v076.zip'
-          $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
-          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.6/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
-          python -B scripts/stage-upstream-shaders.py $source $pack
-          if ($LASTEXITCODE -ne 0) { throw 'Unexpected shader source or payload.' }
       - name: Verify the optional NVIDIA runtime without loading or packaging it
         run: ./scripts/tests/test-latewarp-runtime.ps1
       - name: Test Frame Warp, DLSS-G, overlay, PSO reuse and performance contracts without an RTX
@@ -98,7 +111,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           # The GPU-only reference test is intentionally marked #[ignore].
-          $tests = cargo test --locked -p larp-gpu --lib -- framewarp:: dlssfg::tests:: streamline::tests:: overlay::perf:: pipeline::manifest::tests:: drivercache::tests:: v084_ --test-threads=1 --format pretty
+          $tests = cargo test --locked -p larp-gpu --lib -- framewarp:: dlssfg::tests:: streamline::tests:: overlay::perf:: pipeline::manifest::tests:: drivercache::tests:: list::thin:: v084_ v086_ --test-threads=1 --format pretty
           $exitCode = $LASTEXITCODE
           $tests
           if ($exitCode -ne 0) { throw 'Frame Warp or GPU contract tests failed.' }
@@ -108,18 +121,101 @@ jobs:
           if (-not ($tests -cmatch '^test .*::v084_.* \.\.\. ok$')) {
             throw 'The v0.8.4 performance tests did not run.'
           }
+          $required = @(
+            'v086_uncapped_workers_keep_their_slot_without_stream_accounting',
+            'v086_capped_workers_return_each_admission_exactly_once',
+            'v086_only_an_allocator_free_spare_can_recycle_without_running',
+            'v086_cache_save_warns_again_when_the_drive_fills_or_recovers',
+            'v086_cache_save_does_not_mix_manifest_and_creation_outcomes',
+            'v086_rr_reset_cannot_spend_recently_released_sr_memory',
+            'v086_shader_ranges_respect_first_match_boundaries_and_retirement_lock',
+            'v086_shader_ranges_reclaim_history_after_the_last_reader_refreshes',
+            'v086_shader_ranges_refresh_concurrent_readers_after_publication',
+            'v086_dred_parser_preserves_hardware_only_and_disables_invalid_values',
+            'v086_interval_steps_include_the_report_boundary_without_duplicating_it'
+          )
+          foreach ($case in $required) {
+            if (-not ($tests -cmatch "^test .*::${case} \.\.\. ok$")) { throw "Required test did not pass: $case" }
+          }
+      - name: Recheck list scheduling with opt-in stream yielding
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          LARP_THIN_STREAM_YIELD: "1"
+        run: |
+          $tests = cargo test --locked -p larp-gpu --lib -- list::thin:: --test-threads=1 --format pretty
+          $exitCode = $LASTEXITCODE
+          $tests
+          if ($exitCode -ne 0 -or -not ($tests -cmatch '^test list::thin::.*::v086_.* \.\.\. ok$')) {
+            throw 'The streaming-pressure list tests did not pass.'
+          }
+
+  package:
+    if: github.repository_id == '1497128153' && github.repository_owner_id == '175259375'
+    runs-on: windows-2025
+    timeout-minutes: 100
+    outputs:
+      transfer: ${{ steps.transfer.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - *checkout
+      - *node
+      - *python
+      - *toolchain
+      - name: Stage only the exact pinned shader set
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'upstream-v076.zip'
+          $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
+          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.6/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
+          python -B scripts/stage-upstream-shaders.py $source $pack
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected shader source or payload.' }
       - name: Build native MSVC x64 (Fat LTO, one codegen unit) and verify ZIP
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
           ./scripts/build-release.ps1 -NvidiaPortable -SkipInstaller -ShaderOutputDir $pack
       - name: Verify the packaged pair and native runtime entry point
         run: ./scripts/test-msvc-artifact.ps1
+      - name: Record the exact ZIP tested on Windows
+        id: digest
+        run: |
+          $sha = (Get-FileHash -LiteralPath dist/vodka-win64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: transfer
+        with:
+          name: unverified-transport-${{ github.run_id }}-${{ github.run_attempt }}
+          path: &assets |
+            dist/vodka-win64.zip
+            dist/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  portable:
+    needs: [validate, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.transfer }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: dist
+      - name: Recheck Windows SHA-256, source commit, version and package before candidate upload
+        shell: bash
+        env:
+          WINDOWS_SHA256: ${{ needs.package.outputs.sha256 }}
+        run: |
+          test "${#WINDOWS_SHA256}" -eq 64
+          test "$(sha256sum dist/vodka-win64.zip | cut -d ' ' -f1)" = "$WINDOWS_SHA256"
+          tag="$(python -B scripts/bump-nvidia-version.py)"
+          python -B scripts/check-nvidia-release.py --repo "$GITHUB_REPOSITORY" --tag "$tag" --dist dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vodka-msvc-x64-${{ github.sha }}
-          path: |
-            dist/vodka-win64.zip
-            dist/SHA256SUMS.txt
+          path: *assets
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

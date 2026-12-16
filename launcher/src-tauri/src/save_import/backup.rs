@@ -179,10 +179,16 @@ pub(crate) fn before_update(base: &Path, version: &str) -> Result<UpdateBackup> 
         return Ok(UpdateBackup::NoSaves);
     }
     let title = crate::config::absolute(&dir)?.join(TITLE);
-    // Inspect each entry below the configured root before descending. A shared
-    // save tree (#2387) is outside the updater's backup/retention policy. Never
+    // Inspect each component before descending, including the configured
+    // root and its parents. A junction on any of them exposes a shared save
+    // tree outside the updater's backup/retention policy (#2387). Never
     // treat errors on a normal tree, including nested links, as a reason to skip.
-    for path in [&title, &title.join("saves")] {
+    let active = title.join("saves");
+    let dirs: Vec<_> = active
+        .ancestors()
+        .filter(|path| path.parent().is_some()) // drive or share root
+        .collect();
+    for path in dirs.into_iter().rev() {
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(UpdateBackup::NoSaves),

@@ -727,12 +727,12 @@ struct UpdateTarget<'a> {
     base: &'a Path,
     current: &'a Path,
     selected: &'a Path,
-    rollback: bool,
+    rollback: Option<&'a str>,
 }
 
 impl UpdateTarget<'_> {
     fn root(&self) -> Result<PathBuf> {
-        let dir = if self.rollback {
+        let dir = if self.rollback.is_some() {
             install::rollback_root(self.base, self.current, self.selected)?
         } else {
             let exe = if self.selected.as_os_str().is_empty() {
@@ -770,6 +770,17 @@ impl UpdateTarget<'_> {
                 && !install::linked(&fs::symlink_metadata(self.selected)?)
                 && self.selected.canonicalize()? == core.canonicalize()?, SELECT);
         }
+        // The pre-split launchers use the original edition's app-config ID
+        // and can inherit its paths (or a legacy F: directory) when started
+        // without portable mode. Never take that path silently on rollback.
+        #[cfg(any(windows, test))]
+        if self.rollback.is_some_and(crate::instance::legacy_version) {
+            ensure!(
+                crate::portable_directory(&root)
+                    && same_file::is_same_file(self.base, &root).unwrap_or(false),
+                "The older launcher would open a different profile. Extract the complete older release ZIP into a separate folder instead."
+            );
+        }
         let read = |file: &Path| -> Result<Vec<u8>> {
             let metadata = fs::symlink_metadata(file)?;
             ensure!(!install::linked(&metadata) && metadata.is_file()
@@ -788,20 +799,22 @@ impl UpdateTarget<'_> {
         &self,
         original_root: &Path,
         package: install::Package,
+        before_install: impl FnOnce() -> Result<()>,
         launch: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
+        // A different user's portable launcher can share either directory.
+        // Do not make or prune backups before winning the installation lease.
+        let _installation = crate::instance::lock_install_pair(original_root, self.current)?;
         // Recheck the runner and any saved rollback selection after download.
         // A junction may now resolve to a different, equally valid install.
         ensure!(
             self.root()? == original_root,
             "Could not determine VODKA install directory"
         );
-        // A different user's portable launcher can share either directory.
-        // Hold both locks through replacement, restart and any rollback.
-        let _installation = crate::instance::lock_install_pair(original_root, self.current)?;
         if package.paired {
             ensure!(self.standalone_root()? == original_root, "Installation changed during download");
         }
+        before_install()?;
         install::apply(package, original_root, Some(self.current), |_| {
             // The journal replaces this exact executable too. Relaunch it so
             // portable paths and renamed launchers retain their .old cleanup.
@@ -849,7 +862,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
         base,
         current: &current_exe,
         selected: core_exe,
-        rollback: !info.update_available,
+        rollback: (!info.update_available).then_some(tag),
     };
     let install_dir = target.standalone_root()?;
     let _legacy_loader = hold_legacy_loader(&install_dir, tag)?;
@@ -862,30 +875,39 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
 
     let rollback_owner = crate::instance::rollback_owner(app, tag)?;
     let transaction = begin_file_transaction()?;
-    emit_progress(
-        app,
-        "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
-        0,
-        None,
-    );
-    let backup = crate::save_import::before_update(base, &info.latest_version)
-        .context("Backing up saves before installing the update")?;
-    if backup == crate::save_import::UpdateBackup::SkippedLink {
-        let warning = "Installing update without a save backup: the save folder is linked.";
-        eprintln!("{warning}");
-        emit_progress(app, "installing", warning, 0, None);
-    }
-    target.apply(&install_dir, package, |exe| {
-        emit_progress(
-            app,
-            "restarting",
-            format!("Installed v{} - restarting VODKA...", info.latest_version),
-            0,
-            None,
-        );
-        restart_with_clean_pack(&install_dir, &shaders, || crate::instance::restart(app, exe, rollback_owner.as_ref()))
-    })?;
+    target.apply(
+        &install_dir,
+        package,
+        || {
+            emit_progress(
+                app,
+                "installing",
+                format!("Installing VODKA v{}…", info.latest_version),
+                0,
+                None,
+            );
+            let backup = crate::save_import::before_update(base, &info.latest_version)
+                .context("Backing up saves before installing the update")?;
+            if backup == crate::save_import::UpdateBackup::SkippedLink {
+                let warning = "Installing update without a save backup: the save folder is linked.";
+                eprintln!("{warning}");
+                emit_progress(app, "installing", warning, 0, None);
+            }
+            Ok(())
+        },
+        |exe| {
+            emit_progress(
+                app,
+                "restarting",
+                format!("Installed v{} - restarting VODKA...", info.latest_version),
+                0,
+                None,
+            );
+            restart_with_clean_pack(&install_dir, &shaders, || {
+                crate::instance::restart(app, exe, rollback_owner.as_ref())
+            })
+        },
+    )?;
     drop(transaction);
     app.exit(0);
     Ok(info)
@@ -1012,7 +1034,7 @@ mod tests {
         fs::write(&current, b"launcher").unwrap();
         fs::write(&runner, b"original").unwrap();
         fs::write(other.join("game.exe"), b"unrelated").unwrap();
-        let target = UpdateTarget { base, current: &current, selected: &runner, rollback: false };
+        let target = UpdateTarget { base, current: &current, selected: &runner, rollback: None };
         for path in [
             other.clone(),
             other.join("game.exe"),
@@ -1027,20 +1049,20 @@ mod tests {
         let changed = other.join("vodka.exe");
         fs::write(&changed, b"other").unwrap();
         let redirected = UpdateTarget { selected: &changed, ..target };
-        assert!(redirected.apply(&root, update_package(), |_| panic!()).is_err());
+        assert!(redirected.apply(&root, update_package(), || panic!(), |_| panic!()).is_err());
         // Even an unchanged directory loses rollback authorization if the
         // saved external selection disappears while downloading.
         let config = base.join("launcher-config.json");
         let saved = serde_json::json!({"paths": {"larpExe": changed}});
         fs::write(&config, saved.to_string()).unwrap();
-        let rollback = UpdateTarget { rollback: true, ..redirected };
+        let rollback = UpdateTarget { rollback: Some("v0.8.4"), ..redirected };
         let external = rollback.root().unwrap();
         fs::remove_file(&config).unwrap();
-        assert!(rollback.apply(&external, update_package(), |_| panic!()).is_err());
+        assert!(rollback.apply(&external, update_package(), || panic!(), |_| panic!()).is_err());
         assert_eq!(fs::read(&changed).unwrap(), b"other");
         assert_eq!(fs::read(&runner).unwrap(), b"original");
         fs::remove_file(&runner).unwrap();
-        assert!(target.apply(&root, update_package(), |_| panic!()).is_err());
+        assert!(target.apply(&root, update_package(), || panic!(), |_| panic!()).is_err());
         assert!(!runner.exists());
         fs::create_dir(&runner).unwrap();
         assert!(target.root().is_err());
@@ -1049,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_install_cannot_be_replaced_while_either_directory_is_in_use() {
+    fn v086_update_checks_lease_before_backup_and_keeps_it_through_restart() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let current = base.join("launcher.exe");
@@ -1058,36 +1080,98 @@ mod tests {
         let core = runtime.join("vodka.exe");
         fs::write(&current, b"launcher").unwrap();
         fs::write(&core, b"core").unwrap();
-        let target = UpdateTarget { base, current: &current, selected: &core, rollback: false };
+        let target = UpdateTarget { base, current: &current, selected: &core, rollback: None };
         let root = target.root().unwrap();
         for busy in [base, runtime.as_path()] {
             let _playing = crate::instance::lock_install(busy).unwrap();
-            let error = target.apply(&root, update_package(), |_| panic!("restarted")).unwrap_err();
+            let error = target.apply(
+                &root,
+                update_package(),
+                || panic!("backed up saves while the installation was busy"),
+                |_| panic!("restarted"),
+            ).unwrap_err();
             assert!(error.to_string().contains("already in use"));
             assert_eq!(fs::read(&current).unwrap(), b"launcher");
             assert_eq!(fs::read(&core).unwrap(), b"core");
         }
-        target.apply(&root, update_package(), |_| {
+        let still_locked = || {
             assert!(crate::instance::lock_install(base).is_err());
             assert!(crate::instance::lock_install(&runtime).is_err());
-            Ok(())
-        }).unwrap();
+        };
+        let error = target.apply(
+            &root, update_package(), || {
+                still_locked();
+                bail!("save backup failed")
+            },
+            |_| panic!("restarted after backup failed"),
+        ).unwrap_err();
+        assert_eq!(error.to_string(), "save backup failed");
+        assert_eq!(fs::read(&current).unwrap(), b"launcher");
+        assert_eq!(fs::read(&core).unwrap(), b"core");
+        target.apply(
+            &root, update_package(), || {
+                still_locked();
+                assert_eq!(fs::read(&core).unwrap(), b"core");
+                Ok(())
+            },
+            |_| {
+                still_locked();
+                assert_eq!(fs::read(&core).unwrap(), b"replacement");
+                Ok(())
+            },
+        ).unwrap();
         assert!(crate::instance::lock_install(&runtime).is_ok());
     }
 
     #[test]
+    fn v086_legacy_rollback_refuses_to_change_profile() {
+        let install = tempfile::tempdir().unwrap();
+        let app_config = tempfile::tempdir().unwrap();
+        let root = install.path().canonicalize().unwrap();
+        let core = root.join("vodka.exe");
+        let current = root.join("vodka-launcher.exe");
+        let tag = format!("v{CURRENT_VERSION}");
+        for (path, launcher) in [(&current, true), (&core, false)] {
+            fs::write(path, history::fixture_exe(launcher, &tag)).unwrap();
+        }
+        let target = UpdateTarget {
+            base: app_config.path(),
+            current: &current,
+            selected: Path::new(""),
+            rollback: Some("v0.8.4"),
+        };
+        let preflight = |target: UpdateTarget<'_>| {
+            assert!(target.standalone_root().unwrap_err().to_string()
+                .contains("different profile"));
+        };
+        preflight(UpdateTarget { ..target });
+        fs::write(root.join("vodka-portable.txt"), b"").unwrap();
+        // A marker added while we run does not change our already opened base.
+        preflight(UpdateTarget { ..target });
+        // v0.8.5 uses the same profile ID and can use this non-portable base.
+        assert_eq!(
+            UpdateTarget { rollback: Some("v0.8.5"), ..target }.standalone_root().unwrap(),
+            root
+        );
+        assert_eq!(
+            UpdateTarget { base: &root, ..target }.standalone_root().unwrap(),
+            root
+        );
+    }
+
+    #[test]
     fn update_target_empty_selection_keeps_renamed_launcher_on_update_and_rollback() {
-        for rollback in [false, true] {
+        for rollback in [None, Some("v0.8.4")] {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path();
             let current = base.join("renamed.exe");
             fs::write(&current, b"launcher").unwrap();
-            if rollback {
+            if rollback.is_some() {
                 fs::write(base.join("vodka.exe"), b"original").unwrap();
             }
             let target = UpdateTarget { base, current: &current, selected: Path::new(""), rollback };
             let root = target.root().unwrap();
-            target.apply(&root, update_package(), |exe| {
+            target.apply(&root, update_package(), || Ok(()), |exe| {
                 assert_eq!(exe, current);
                 assert_eq!(fs::read(append_suffix(exe, ".old")).unwrap(), b"launcher");
                 assert_eq!(fs::read(exe).unwrap(), b"replacement");
@@ -1127,7 +1211,7 @@ mod tests {
                     assert!(!config.try_exists().unwrap());
                 }
             };
-            let target = UpdateTarget { base, current: &current, selected: &runner, rollback: false };
+            let target = UpdateTarget { base, current: &current, selected: &runner, rollback: None };
             let root = target.root().unwrap();
             let restart = |exe: &Path| {
                 assert_eq!(exe, current);
@@ -1136,7 +1220,7 @@ mod tests {
                 unchanged();
                 bail!("synthetic launch failure")
             };
-            let error = target.apply(&root, update_package(), restart).unwrap_err();
+            let error = target.apply(&root, update_package(), || Ok(()), restart).unwrap_err();
             assert_eq!(error.to_string(), "synthetic launch failure");
             unchanged();
             assert!(!core.exists());
@@ -1144,7 +1228,7 @@ mod tests {
             assert_eq!(fs::read(&current).unwrap(), b"portable");
             assert_eq!(fs::read(&launcher).unwrap(), b"old launcher");
             assert!(!append_suffix(&current, ".old").exists());
-            target.apply(&root, update_package(), |exe| {
+            target.apply(&root, update_package(), || Ok(()), |exe| {
                 assert_eq!(exe, current);
                 Ok(())
             }).unwrap();
