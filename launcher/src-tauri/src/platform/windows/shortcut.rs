@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::Read,
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::Path,
+    path::{Component, Path, Prefix},
 };
 
 use crate::{quick_play::ARG, shortcut::Entry, windows_identity::APP_ID};
@@ -64,6 +64,35 @@ fn string(buf: &[u16]) -> OsString {
     OsString::from_wide(&buf[..len])
 }
 
+// The shell may expand an 8.3 component in GetPath but keep the written
+// spelling in the icon or working directory. Probe only the trusted path
+// of this launcher, never a path stored in an unrelated link.
+fn matches_shell_path(found: &Path, expected: &Path) -> bool {
+    if found == expected {
+        return true;
+    }
+    let Ok(canonical) = expected.canonicalize() else {
+        return false;
+    };
+    if found == canonical {
+        return true;
+    }
+    // canonicalize returns a verbatim Windows path. IShellLinkW often
+    // returns the same long name with a normal DOS or UNC prefix.
+    let mut canonical = canonical.components();
+    let prefix = match canonical.next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::VerbatimDisk(drive) => Prefix::Disk(drive),
+            Prefix::VerbatimUNC(server, share) => Prefix::UNC(server, share),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let mut found = found.components();
+    matches!(found.next(), Some(Component::Prefix(p)) if p.kind() == prefix)
+        && found.eq(canonical)
+}
+
 pub(crate) fn inspect(path: &Path, exe: &Path) -> Result<Option<Entry>> {
     inspect_file(&File::open(path)?, exe)
 }
@@ -75,8 +104,6 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
     let mut data = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut data)?;
     if data.is_empty() || data.len() as u64 > LIMIT {
-        #[cfg(test)]
-        eprintln!("Shortcut bytes: {}", data.len());
         return Ok(None);
     }
     with_link(|link, _| {
@@ -86,23 +113,18 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
         // SAFETY: the buffers live through each call. Do not resolve or execute the target.
         unsafe {
             let stream = SHCreateMemStream(Some(&data)).context("Reading the desktop shortcut")?;
-            if let Err(_error) = link.cast::<IPersistStream>()?.Load(&stream) {
-                #[cfg(test)]
-                eprintln!("Shortcut IPersistStream.Load failed: {_error}");
+            if link.cast::<IPersistStream>()?.Load(&stream).is_err() {
                 return Ok(None);
             }
             link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             link.GetArguments(&mut args)?;
             link.GetDescription(&mut description)?;
         }
-        let target = string(&target);
-        let args = string(&args);
-        let description = string(&description);
-        #[cfg(test)]
-        eprintln!("Shortcut stream: target {target:?}, wanted {exe:?}, args {args:?}, description {description:?}");
-        if Path::new(&target) != exe {
+        if !matches_shell_path(Path::new(&string(&target)), exe) {
             return Ok(None);
         }
+        let args = string(&args);
+        let description = string(&description);
         if args.is_empty() {
             return Ok(Some(Entry::Launcher));
         }
@@ -120,19 +142,14 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
             let id = link
                 .cast::<IPropertyStore>()?
                 .GetValue(&PKEY_AppUserModel_ID)?;
-            let id = id.to_string();
-            let folder = string(&folder);
-            let icon = string(&icon);
-            let hotkey = link.GetHotkey()?;
-            let show = link.GetShowCmd()?;
-            #[cfg(test)]
-            eprintln!("Shortcut stream: id {id:?}, folder {folder:?}, icon {icon:?}, index {index}, flags {flags:#x}, hotkey {hotkey}, show {show:?}");
-            Ok((id == APP_ID
-                && Path::new(&icon) == exe
+            Ok((id.to_string() == APP_ID
+                && matches_shell_path(Path::new(&string(&icon)), exe)
                 && index == 0
-                && Some(Path::new(&folder)) == exe.parent()
-                && hotkey == 0
-                && show == SW_SHOWNORMAL
+                && exe.parent().is_some_and(|parent| {
+                    matches_shell_path(Path::new(&string(&folder)), parent)
+                })
+                && link.GetHotkey()? == 0
+                && link.GetShowCmd()? == SW_SHOWNORMAL
                 && flags & SLDF_RUNAS_USER.0 as u32 == 0)
                 .then_some(Entry::QuickPlay))
         }
