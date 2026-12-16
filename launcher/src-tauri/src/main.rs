@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bindings;
+mod budget;
 mod config;
 mod cpu;
 mod diagnostics;
@@ -390,7 +391,14 @@ fn guarded_start(
     // the same guards for that read and the entire Play preflight.
     let config = match config {
         Some(config) => config,
-        None => reply(Config::load(&state.base))?,
+        None => {
+            let saved = reply(Config::load(&state.base))?;
+            #[cfg(windows)]
+            if let Some(message) = platform::external_core(&saved.paths) {
+                return Err(message);
+            }
+            saved
+        }
     };
     start(config)
 }
@@ -669,7 +677,13 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
     quick_play::start(app, play)
 }
 
+#[cfg(windows)]
+#[path = "../../../apps/windows_identity.rs"]
+mod windows_identity;
+
 fn main() {
+    #[cfg(windows)]
+    windows_identity::set_app_id();
     #[cfg(all(target_os = "linux", not(test)))]
     if platform::lease::monitor_requested() {
         platform::lease::monitor().expect("Monitoring the runner lease");
@@ -757,15 +771,15 @@ fn main() {
         .expect("LARP Launcher failed to start");
 }
 
-// Preserve existing installations without selecting a developer-specific drive
-// on a new player's PC just because a folder happens to exist there.
+// Do not pick up a developer or upstream installation's unrelated config
+// on a release build, even if its directory already exists.
 #[cfg(any(windows, test))]
 fn use_legacy_directory(dir: &Path, debug: bool) -> bool {
-    dir.join("launcher-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
+    debug && dir.parent().is_some_and(Path::is_dir)
 }
 
 #[test]
-fn release_only_reuses_an_existing_legacy_configuration() {
+fn v085_release_does_not_inherit_the_developer_configuration() {
     let tmp = tempfile::tempdir().unwrap();
     let old = tmp.path().join("larp-launcher");
     assert!(use_legacy_directory(&old, true));
@@ -773,7 +787,7 @@ fn release_only_reuses_an_existing_legacy_configuration() {
     fs::create_dir(&old).unwrap();
     assert!(!use_legacy_directory(&old, false));
     fs::write(old.join("launcher-config.json"), b"{}").unwrap();
-    assert!(use_legacy_directory(&old, false));
+    assert!(!use_legacy_directory(&old, false));
 }
 
 fn portable_directory(dir: &Path) -> bool {

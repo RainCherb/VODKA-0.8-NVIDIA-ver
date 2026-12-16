@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VODKA 0.8 - NVIDIA ver.",
-  "version": "0.8.4",
-  "identifier": "app.skuza.vodka",
+  "version": "0.8.5",
+  "identifier": "app.raincherb.vodka.nvidia",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",

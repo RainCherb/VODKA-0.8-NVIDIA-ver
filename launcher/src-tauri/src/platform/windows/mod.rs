@@ -29,6 +29,9 @@ pub(crate) fn dry_check(_: Config) -> Result<String> {
 pub(crate) fn install_compiler(_: bool) -> Result<String> {
     anyhow::bail!("Linux compiler setup is unavailable")
 }
-pub(crate) fn host_facts(_: &Path, _: &Config, facts: super::Capabilities) -> super::Capabilities {
+pub(crate) fn host_facts(_: &Path, c: &Config, mut facts: super::Capabilities) -> super::Capabilities {
+    if let Some(message) = external_core(&c.paths) {
+        facts.messages.push(("coreConflict", message));
+    }
     facts
 }

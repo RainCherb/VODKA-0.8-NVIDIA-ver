@@ -6,9 +6,17 @@ use std::{
     path::Path,
 };
 
-use crate::{quick_play::ARG, shortcut::Entry};
+use crate::{quick_play::ARG, shortcut::Entry, windows_identity::APP_ID};
 #[cfg(test)]
 use ::windows::Win32::System::Com::STGM_READ;
+use ::windows::Win32::{
+    Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+    System::{
+        Com::StructuredStorage::{PROPVARIANT, PVCHF_DEFAULT, PropVariantChangeType},
+        Variant::VT_LPWSTR,
+    },
+    UI::Shell::PropertiesSystem::IPropertyStore,
+};
 use ::windows::{
     Win32::{
         Foundation::HANDLE,
@@ -31,9 +39,9 @@ use ::windows::{
 };
 use anyhow::{Context, Result, ensure};
 
-pub(crate) const NAME: &str = "VODKA.lnk";
-pub(crate) const ALTERNATE: Option<&str> = Some("VODKA (quick play).lnk");
-const PLAY: &str = "Play VODKA";
+pub(crate) const NAME: &str = "VODKA - NVIDIA ver.lnk";
+pub(crate) const ALTERNATE: Option<&str> = Some("VODKA - NVIDIA ver (quick play).lnk");
+const PLAY: &str = "Play VODKA - NVIDIA ver.";
 
 fn with_link<T>(action: impl FnOnce(&IShellLinkW, &IPersistFile) -> Result<T>) -> Result<T> {
     struct Apartment;
@@ -102,7 +110,11 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
             link.GetWorkingDirectory(&mut folder)?;
             link.GetIconLocation(&mut icon, &mut index)?;
             let flags = link.cast::<IShellLinkDataList>()?.GetFlags()?;
-            Ok((Path::new(&string(&icon)) == exe
+            let id = link
+                .cast::<IPropertyStore>()?
+                .GetValue(&PKEY_AppUserModel_ID)?;
+            Ok((id.to_string() == APP_ID
+                && Path::new(&string(&icon)) == exe
                 && index == 0
                 && Some(Path::new(&string(&folder))) == exe.parent()
                 && link.GetHotkey()? == 0
@@ -161,6 +173,17 @@ pub(crate) fn write(path: &Path, exe: &Path, entry: Entry) -> Result<()> {
                 link.SetArguments(&HSTRING::from(ARG))?;
                 link.SetDescription(&HSTRING::from(PLAY))?;
             }
+            // Use VT_LPWSTR, the canonical type for System.AppUserModel.ID.
+            let props = link.cast::<IPropertyStore>()?;
+            let mut id = PROPVARIANT::default();
+            PropVariantChangeType(
+                &mut id,
+                &PROPVARIANT::from(APP_ID),
+                PVCHF_DEFAULT,
+                VT_LPWSTR,
+            )?;
+            props.SetValue(&PKEY_AppUserModel_ID, &id)?;
+            props.Commit()?;
             file.Save(&HSTRING::from(path), true)?;
         }
         Ok(())
@@ -185,7 +208,7 @@ pub(crate) fn customize(path: &Path) -> Result<()> {
 }
 
 #[test]
-fn shell_link_has_the_launcher_icon_and_working_directory() {
+fn v085_shell_link_has_the_launcher_app_id_icon_and_working_directory() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("vodka-launcher.exe");
     std::fs::write(&exe, b"fixture").unwrap();
@@ -198,6 +221,10 @@ fn shell_link_has_the_launcher_icon_and_working_directory() {
         // SAFETY: the output buffers and index remain valid for each call.
         unsafe {
             file.Load(&HSTRING::from(path.as_path()), STGM_READ)?;
+            let id = link
+                .cast::<IPropertyStore>()?
+                .GetValue(&PKEY_AppUserModel_ID)?;
+            assert_eq!(id.to_string(), APP_ID);
             link.GetWorkingDirectory(&mut folder)?;
             link.GetIconLocation(&mut icon, &mut index)?;
         }

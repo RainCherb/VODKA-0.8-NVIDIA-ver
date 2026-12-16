@@ -37,19 +37,12 @@ pub fn initial(base: &Path) -> Config {
                 .map(Path::to_owned)
         })
         .unwrap_or_default();
-    let larp_exe = [beside, cwd.as_deref(), Some(game_dir.as_path())]
-        .into_iter()
-        .flatten()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .flat_map(|dir| {
-            [
-                dir.join("vodka.exe"),
-                dir.join("bin").join("vodka.exe"),
-                dir.join("larp.exe"),
-                dir.join("bin").join("larp.exe"),
-            ]
-        })
-        .find(|file| file.is_file())
+    // A fresh NVIDIA launcher must not inherit a runner from the game
+    // folder, launcher's working directory or a different distribution.
+    // Saved explicit paths are handled by Config::load, not by discovery.
+    let larp_exe = beside
+        .map(|dir| dir.join("vodka.exe"))
+        .filter(|file| file.is_file())
         .unwrap_or_default();
     let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| {
         let file = game_dir.join("bindings.ini");
@@ -60,7 +53,6 @@ pub fn initial(base: &Path) -> Config {
         }
     });
     let data_dir = from_env("LARP_DATA_DIR")
-        .or_else(|| existing_subdir(&game_dir, "data"))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
         .unwrap_or_else(|| base.join("data"));
     // A portable install keeps its cache beside the launcher (#709).
@@ -130,6 +122,59 @@ pub(crate) fn base_dir(
         fallback()?
     };
     Ok(base)
+}
+
+/// Only called on a confirmed pre-v0.8.5 updater handoff, with both owner
+/// locks held. Never adopt another installation's saved configuration or
+/// overwrite an existing profile. Preserve all explicit data/cache paths.
+pub(crate) fn recover_profile(old: &Path, base: &Path, launcher: &Path) -> anyhow::Result<()> {
+    use std::{fs, io::Write};
+    let name = "launcher-config.json";
+    let target = base.join(name);
+    if !crate::first_run::no_config(&target) || !old.join(name).is_file() {
+        return Ok(());
+    }
+    let source = fs::symlink_metadata(old.join(name))?;
+    if !source.is_file() || source.len() > 1024 * 1024 {
+        return Ok(());
+    }
+    let bytes = fs::read(old.join(name))?;
+    let json = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let Ok(config) = serde_json::from_slice::<Config>(json) else {
+        return Ok(());
+    };
+    let paired = launcher.with_file_name("vodka.exe");
+    if !paired.is_file() || config.paths.larp_exe != paired {
+        return Ok(());
+    }
+    fs::create_dir_all(base)?;
+    let mut copy = tempfile::NamedTempFile::new_in(base)?;
+    copy.write_all(&bytes)?;
+    copy.persist_noclobber(target)?;
+    Ok(())
+}
+
+/// An explicitly selected external executable remains available through the
+/// full launcher. Quick play must not silently run a different installation.
+pub(crate) fn external_core(paths: &Paths) -> Option<String> {
+    let selected = &paths.larp_exe;
+    let bundled = env::current_exe().ok()?.with_file_name("vodka.exe");
+    if selected.as_os_str().is_empty() || selected == &bundled {
+        return None;
+    }
+    if selected.is_absolute()
+        && selected
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("vodka.exe"))
+        && let (Some(a), Some(b)) = (selected.parent(), bundled.parent())
+        && same_file::is_same_file(a, b).unwrap_or(false)
+    {
+        return None;
+    }
+    Some(format!(
+        "The selected core differs from this installation. Select {}.",
+        bundled.display()
+    ))
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {

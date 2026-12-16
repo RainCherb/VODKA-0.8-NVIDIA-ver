@@ -40,7 +40,7 @@ impl Drop for Held {
     }
 }
 
-struct Owner {
+pub(crate) struct Owner {
     _lock: Held,
     dir: PathBuf,
 }
@@ -187,6 +187,62 @@ fn register(
     })
 }
 
+// Versions through v0.8.4 shared the upstream Tauri ID. Only a child with
+// the matching one-use restart ticket may enter its predecessor's namespace.
+// Never forward IPC or register the new plugin under the old identity.
+#[cfg(windows)]
+const LEGACY_ID: &str = "app.skuza.vodka";
+
+#[cfg(any(windows, test))]
+fn previous_owner(dir: &Path, old: &Path, restart: Option<&str>) -> Result<Option<Owner>> {
+    let Some(ticket) = restart.filter(|ticket| !ticket.is_empty()) else {
+        return Ok(None);
+    };
+    if fs::read_to_string(dir.join("restart")).ok().as_deref() == Some(ticket)
+        || reservation(dir)?.is_some()
+        || fs::read_to_string(old.join("restart")).ok().as_deref() != Some(ticket)
+    {
+        return Ok(None);
+    }
+    // register rechecks the ticket under the gate, waits for the old owner
+    // and rejects stale tickets while another process has the lock.
+    register(old, Some(ticket), |_| Ok(())).map(Some)
+}
+
+#[cfg(any(windows, test))]
+fn legacy_version(tag: &str) -> bool {
+    matches!(tag, "v0.8.0" | "v0.8.1" | "v0.8.2" | "v0.8.3" | "v0.8.4")
+}
+
+#[cfg(any(windows, test))]
+fn claim_legacy(dir: &Path) -> Result<Owner> {
+    register(dir, None, |primary| {
+        ensure!(
+            primary,
+            "Close the original VODKA or older NVIDIA launcher before rolling back."
+        );
+        Ok(())
+    })
+}
+
+// Hold the old namespace through installation and publishing the reservation.
+// An active upstream instance must block rollback before any file is replaced.
+pub(crate) fn rollback_owner(app: &AppHandle, tag: &str) -> Result<Option<Owner>> {
+    #[cfg(windows)]
+    if legacy_version(tag) {
+        return claim_legacy(
+            &app.path()
+                .local_data_dir()?
+                .join(LEGACY_ID)
+                .join("instance"),
+        )
+        .map(Some);
+    }
+    #[cfg(not(windows))]
+    let _ = (app, tag);
+    Ok(None)
+}
+
 pub fn enter(app: &AppHandle) -> Result<()> {
     // One per-user owner even if two portable launchers point at the same
     // data. Only coordination files live here, never portable settings.
@@ -196,8 +252,29 @@ pub fn enter(app: &AppHandle) -> Result<()> {
         .as_deref()
         .and_then(|s| s.to_str())
         .and_then(|s| s.strip_prefix(RESTART));
-    let identity = forward::Identity::current(&crate::shortcut::launcher_path(app)?)?;
+    let launcher = crate::shortcut::launcher_path(app)?;
+    let identity = forward::Identity::current(&launcher)?;
+    #[cfg(windows)]
+    let previous = if restart.is_some() {
+        let old = app
+            .path()
+            .local_data_dir()?
+            .join(LEGACY_ID)
+            .join("instance");
+        previous_owner(&dir, &old, restart)?
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let restart = if previous.is_some() { None } else { restart };
     let owner = register(&dir, restart, |primary| {
+        #[cfg(windows)]
+        if previous.is_some() {
+            ensure!(
+                primary,
+                "The NVIDIA launcher is already running. Reopen this installation."
+            );
+        }
         // Keep the sender's payload live until the plugin finishes forwarding.
         let _payload = if !primary && arg.as_deref() == Some(quick_play::ARG.as_ref()) {
             Some(identity.publish(&dir)?)
@@ -217,6 +294,14 @@ pub fn enter(app: &AppHandle) -> Result<()> {
         Ok(())
     })?;
     app.manage(owner);
+    #[cfg(windows)]
+    if previous.is_some() {
+        let base = &app.state::<crate::Launcher>().base;
+        if *base == app.path().app_config_dir()? {
+            let from = app.path().config_dir()?.join(LEGACY_ID);
+            crate::platform::recover_profile(&from, base, &launcher)?;
+        }
+    }
     Ok(())
 }
 
@@ -239,8 +324,9 @@ fn reserve(dir: &Path, spawn: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     Ok(())
 }
 
-pub fn restart(app: &AppHandle, exe: &Path) -> Result<()> {
-    reserve(&app.state::<Owner>().dir, |ticket| {
+pub fn restart(app: &AppHandle, exe: &Path, rollback: Option<&Owner>) -> Result<()> {
+    let current = app.state::<Owner>();
+    reserve(&rollback.unwrap_or(&current).dir, |ticket| {
         process::command(exe)
             .arg(format!("{RESTART}{ticket}"))
             .spawn()
@@ -253,6 +339,69 @@ pub fn restart(app: &AppHandle, exe: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn v085_ordinary_launch_ignores_shared_identity_but_updates_consume_exact_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("nvidia");
+        let old = dir.path().join("upstream");
+        let old_owner = register(&old, None, |_| Ok(())).unwrap();
+        assert!(claim_legacy(&old).is_err());
+        assert!(previous_owner(&new, &old, None).unwrap().is_none());
+        let ordinary = register(&new, None, |_| Ok(())).unwrap();
+        drop(ordinary);
+        let mut ticket = String::new();
+        reserve(&old, |t| {
+            ticket = t.to_owned();
+            Ok(())
+        })
+        .unwrap();
+        drop(old_owner);
+        assert!(previous_owner(&new, &old, Some("wrong")).unwrap().is_none());
+        assert!(register(&new, Some("wrong"), |_| panic!("forwarded invalid ticket")).is_err());
+        assert_eq!(reservation(&old).unwrap(), Some(ticket.clone()));
+        let previous = previous_owner(&new, &old, Some(&ticket)).unwrap().unwrap();
+        let current = register(&new, None, |_| Ok(())).unwrap();
+        assert!(claim_legacy(&old).is_err());
+        drop(previous);
+        assert!(previous_owner(&new, &old, Some(&ticket)).unwrap().is_none());
+        assert!(!old.join("restart").exists());
+        assert!(claim_legacy(&old).is_ok());
+        reserve(&current.dir, |t| {
+            ticket = t.to_owned();
+            Ok(())
+        })
+        .unwrap();
+        drop(current);
+        assert!(previous_owner(&new, &old, Some(&ticket)).unwrap().is_none());
+        assert!(register(&new, Some(&ticket), |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn v085_rollback_reserves_only_the_pre_split_namespace() {
+        for tag in ["v0.8.0", "v0.8.1", "v0.8.2", "v0.8.3", "v0.8.4"] {
+            assert!(legacy_version(tag));
+        }
+        assert!(!legacy_version("v0.8.5"));
+        assert!(!legacy_version("v0.8.40"));
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let current = register(&dir.path().join("new"), None, |_| Ok(())).unwrap();
+        let lease = claim_legacy(&old).unwrap();
+        assert!(reserve(&lease.dir, |_| bail!("failed restart")).is_err());
+        assert!(reservation(&old).unwrap().is_none());
+        let mut ticket = String::new();
+        reserve(&lease.dir, |t| {
+            ticket = t.to_owned();
+            Ok(())
+        })
+        .unwrap();
+        assert!(reservation(&current.dir).unwrap().is_none());
+        drop(lease);
+        assert!(claim_legacy(&old).is_err());
+        let _old_owner = register(&old, Some(&ticket), |_| Ok(())).unwrap();
+        assert!(reservation(&old).unwrap().is_none());
+    }
 
     #[test]
     fn automatic_probe_skips_busy_install_and_holds_lock_for_the_whole_command() {

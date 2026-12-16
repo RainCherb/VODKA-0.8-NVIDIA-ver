@@ -7,6 +7,7 @@ const NVIDIA: u32 = 0x10de;
 
 fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
     // The DRM inventory can change between the initial scan and nvidia-smi.
+    hardware.arch = crate::hardware::architecture(None);
     hardware.vendor_id = None;
     hardware.vram_bytes = None;
     hardware.gpu = None;
@@ -105,9 +106,11 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
         hardware.vendor_id = Some(NVIDIA);
         // Keep the memory recommendation unknown for ambiguous NVIDIA pairs.
         if candidates.next().is_none() {
+            hardware.arch = crate::hardware::architecture(Some(&card.0));
             hardware.vram_bytes = card.3;
         }
-    } else if let [(_, _, vendor, vram)] = cards.as_slice() {
+    } else if let [(name, _, vendor, vram)] = cards.as_slice() {
+        hardware.arch = crate::hardware::architecture(Some(name));
         hardware.vendor_id = Some(*vendor);
         hardware.vram_bytes = *vram;
     }
@@ -126,6 +129,7 @@ fn linux_facts_skip_connectors_and_exclude_unrelated_device_fields() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let mut hw = Hardware {
+        arch: "unknown".into(),
         gpu: None,
         vendor_id: None,
         vram_bytes: None,
@@ -159,6 +163,7 @@ fn linux_facts_skip_connectors_and_exclude_unrelated_device_fields() {
 #[cfg(target_os = "linux")]
 fn probe() -> (Hardware, usize) {
     let mut hardware = Hardware {
+        arch: "unknown".into(),
         driver: None,
         gpu: None,
         vendor_id: None,
@@ -220,6 +225,7 @@ fn vram_is_correlated_by_pci_address() {
     )
     .unwrap();
     let mut h = Hardware {
+        arch: "unknown".into(),
         gpu: None,
         vendor_id: None,
         vram_bytes: None,
@@ -259,6 +265,7 @@ fn hybrid_gpu_probe_finds_nvidia_by_pci_id_before_smi_and_uses_only_its_memory()
     fs::write(device("card1").join("mem_info_vram_total"), "536870912").unwrap();
     let mut hw = Hardware {
         gpu: None,
+        arch: "unknown".into(),
         vendor_id: None,
         vram_bytes: None,
         logical_cores: 4,
@@ -269,6 +276,7 @@ fn hybrid_gpu_probe_finds_nvidia_by_pci_id_before_smi_and_uses_only_its_memory()
     assert_eq!(describe(&mut hw, root, ""), 2);
     assert_eq!(hw.vendor_id, Some(0x10de));
     assert_eq!(hw.vram_bytes, None);
+    assert_eq!(hw.arch, "unknown");
     let smi = "00000000:7a:00.0, Wrong, 32768\n00000000:01:00.0, NVIDIA GeForce RTX 5080, 16384";
     assert_eq!(describe(&mut hw, root, smi), 2);
     assert_eq!(
@@ -276,12 +284,14 @@ fn hybrid_gpu_probe_finds_nvidia_by_pci_id_before_smi_and_uses_only_its_memory()
         Some("card1 PCI 1002:164E, card2 NVIDIA GeForce RTX 5080")
     );
     assert_eq!(hw.vram_bytes, Some(16384 * 1024 * 1024));
+    assert_eq!(hw.arch, "blackwell");
 
     // A second NVIDIA card makes memory-based preset recommendations ambiguous.
     fs::write(device("card1").join("uevent"), "PCI_ID=10DE:1234\n").unwrap();
     assert_eq!(describe(&mut hw, root, smi), 2);
     assert_eq!(hw.vendor_id, Some(0x10de));
     assert_eq!(hw.vram_bytes, None);
+    assert_eq!(hw.arch, "unknown");
 
     // On a subsequent scan, mixed non-NVIDIA cards are not mistaken for NVIDIA.
     fs::write(device("card1").join("uevent"), "PCI_ID=1002:164E\n").unwrap();
@@ -289,4 +299,5 @@ fn hybrid_gpu_probe_finds_nvidia_by_pci_id_before_smi_and_uses_only_its_memory()
     assert_eq!(describe(&mut hw, root, smi), 2);
     assert_eq!(hw.vendor_id, None);
     assert_eq!(hw.vram_bytes, None);
+    assert_eq!(hw.arch, "unknown");
 }

@@ -252,16 +252,29 @@ enum Console {
     SeriesS,
 }
 
+#[cfg(windows)]
+#[path = "../../windows_identity.rs"]
+mod windows_identity;
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     // Help and version probes must not truncate an existing LARP_LOG_FILE
     // or start a profiler session. clap exits here for those requests.
     let cli = Cli::parse();
+    #[cfg(windows)]
+    windows_identity::set_app_id();
     std::hint::black_box(RELEASE_CHANNEL);
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     std::hint::black_box("VODKA-TARGET:x86_64-pc-windows-msvc;");
     larp_core::logging::init();
+    struct LogFlushGuard;
+    impl Drop for LogFlushGuard {
+        fn drop(&mut self) {
+            larp_core::logging::flush();
+        }
+    }
+    let _log_flush = LogFlushGuard;
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(
@@ -356,7 +369,11 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::Nvprofile => {
+            let status = larp_hle::nvprofile::command();
+            larp_core::logging::flush();
+            std::process::exit(status)
+        }
     }
 }
 

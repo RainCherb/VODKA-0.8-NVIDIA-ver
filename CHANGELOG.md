@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.5 - NVIDIA ver.
+
+Base: NVIDIA v0.8.4 plus the [upstream v0.7.5 → v0.7.6 changes](https://github.com/skuza-oss/vodka/compare/v0.7.5...v0.7.6), pinned at `0f331e0875b1fec4acfb663a098a4d4bd7bc0fdc`. Keep the independent update channel, original contributor credits and GPL licensing.
+
+- **Separate Windows identity:** show NVIDIA ver. in the launcher wordmark and use its own Tauri identifier, single-instance namespace and Windows application/shortcut identity. Avoid overwriting upstream shortcuts. Keep the paired `vodka.exe` and `vodka-launcher.exe` names for updates.
+- **Streaming and frame pacing:** bring in prioritized pipeline/texture work, DirectStorage retries, batched preparation/copy and detile work, query pooling, bounded asynchronous logging, and driver-cache working-set handling. Keep the NVIDIA v0.8.4 GPU lifetime, descriptor and warm PSO work.
+- **Graphics and memory:** bring in split-lighting and descriptor fixes, the low-budget DLSS Ray Reconstruction fallback guard, live HDR controls and F10's separate HDR & FX tab. Series S Auto upscaling follows upstream Quality; explicit selections stay explicit. Retain all 182 replacement shaders byte-for-byte; do not clear shader caches.
+- **Input, sound and diagnostics:** bring in lazy Reflex 2 initialization and controller prediction safeguards, audio thread fixes, the F9/F10 limiter and F11 alert dismissal, launcher VRAM fit estimates and an explicit, reversible Trim to fit action.
+- **Packaging:** build both EXEs from one pinned Windows MSVC revision, verify hashes and Windows file identity, and retain the independent release checks. No original game content is included. See the [Russian install and test guide](docs/RELEASE-085-RU.md). CI does not measure gameplay FPS or validate visual behavior on a physical RTX.
+
 ## 0.8.4 - NVIDIA ver.
 
 - Fix pooled GPU command lists retaining declared and closed GPU range records across resets. Release the stale references after the last in-flight submission, keep the vectors reusable, and do not change resource residency or graphics settings.

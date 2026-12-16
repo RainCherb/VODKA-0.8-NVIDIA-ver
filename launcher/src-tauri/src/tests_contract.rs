@@ -121,7 +121,7 @@ fn empty_config_has_the_windows_wire_defaults() {
 
 #[cfg(windows)]
 #[test]
-fn initial_paths_distinguish_working_directory_portable_and_base() {
+fn v085_initial_paths_distinguish_working_directory_portable_and_base() {
     isolated(
         |_, _| {},
         |root| {
@@ -159,7 +159,7 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
                     game_dir: game.clone(),
                     larp_exe: install.join("vodka.exe"),
                     bindings: game.join("bindings.ini"),
-                    data_dir: game.join("data"),
+                    data_dir: install.join("data"),
                     cache_dir: install.join("cache"),
                     ..Paths::default()
                 }
@@ -171,7 +171,7 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
 
 #[cfg(windows)]
 #[test]
-fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
+fn v085_initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
     isolated(
         |child, root| {
             for (key, dir) in [
@@ -196,7 +196,7 @@ fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
                 config.paths,
                 Paths {
                     game_dir: root.join("game"),
-                    larp_exe: root.join("game/bin/larp.exe"),
+                    larp_exe: PathBuf::new(),
                     data_dir: root.join("profile"),
                     cache_dir: root.join("warm cache"),
                     bindings: root.join("keys.ini"),
@@ -208,9 +208,86 @@ fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
             config.paths.cache_dir = root.join("saved cache");
             config.save(&base).unwrap();
             assert!(portable_directory(&base));
-            assert!(use_legacy_directory(&base, false));
+            assert!(!use_legacy_directory(&base, false));
             assert_eq!(Config::load(&base).unwrap(), config);
         },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn v085_fresh_zip_never_silently_selects_the_other_runner_or_data() {
+    isolated(
+        |_, _| {},
+        |root| {
+            let install = root.join("install");
+            let game = root.join("work");
+            let base = root.join("nvidia");
+            let other = game.join("vodka.exe");
+            let bundled = install.join("vodka.exe");
+            fs::write(game.join(GAME_EXE), "").unwrap();
+            fs::write(&other, "different installation").unwrap();
+            fs::create_dir(game.join("data")).unwrap();
+            assert!(
+                Config::load(&base)
+                    .unwrap()
+                    .paths
+                    .larp_exe
+                    .as_os_str()
+                    .is_empty()
+            );
+            fs::write(&bundled, "paired").unwrap();
+            let mut cfg = Config::load(&base).unwrap();
+            assert_eq!(cfg.paths.larp_exe, bundled);
+            assert_eq!(cfg.paths.data_dir, base.join("data"));
+            assert!(platform::external_core(&cfg.paths).is_none());
+            cfg.paths.larp_exe = other;
+            cfg.paths.data_dir = game.join("data");
+            cfg.save(&base).unwrap();
+            assert_eq!(Config::load(&base).unwrap(), cfg);
+            let state = Launcher::new(base);
+            assert!(
+                platform::external_core(&cfg.paths)
+                    .unwrap()
+                    .contains("vodka.exe")
+            );
+            assert!(guarded_start(&state, None, |_| panic!("started another edition")).is_err());
+            fs::remove_file(bundled).unwrap();
+            assert!(
+                guarded_start(&state, None, |_| panic!("fell back to another edition")).is_err()
+            );
+            assert!(guarded_start(&state, Some(cfg), |_| Ok(())).is_ok());
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn v085_update_copies_only_a_matching_profile_and_never_replaces_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    let launcher = temp.path().join("vodka-launcher.exe");
+    let core = temp.path().join("vodka.exe");
+    fs::write(&core, "paired").unwrap();
+    let mut cfg = Config::default();
+    cfg.paths.larp_exe = old.join("vodka.exe");
+    cfg.save(&old).unwrap();
+    platform::recover_profile(&old, &new, &launcher).unwrap();
+    assert!(!new.exists());
+    cfg.paths.larp_exe = core;
+    cfg.paths.data_dir = old.join("data");
+    cfg.paths.cache_dir = old.join("cache");
+    cfg.save(&old).unwrap();
+    let saved = fs::read(old.join("launcher-config.json")).unwrap();
+    platform::recover_profile(&old, &new, &launcher).unwrap();
+    assert_eq!(Config::read_saved(&new).unwrap(), Some(cfg));
+    assert_eq!(fs::read(old.join("launcher-config.json")).unwrap(), saved);
+    fs::write(new.join("launcher-config.json"), "do not replace").unwrap();
+    platform::recover_profile(&old, &new, &launcher).unwrap();
+    assert_eq!(
+        fs::read(new.join("launcher-config.json")).unwrap(),
+        b"do not replace"
     );
 }
 

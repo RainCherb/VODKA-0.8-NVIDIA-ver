@@ -162,6 +162,25 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn v085_quick_play_leaves_both_original_links_untouched() {
+        let (desktop, exe) = fixture();
+        let dir = desktop.path();
+        let original = [dir.join("VODKA.lnk"), dir.join("VODKA (quick play).lnk")];
+        for path in &original {
+            fs::write(path, b"existing shortcut").unwrap();
+        }
+        let link = dir.join("VODKA - NVIDIA ver.lnk");
+        assert_eq!(edit(dir, &exe, false).unwrap(), Outcome::Created);
+        assert!(platform::inspect(&link, &exe).unwrap() == Some(Entry::QuickPlay));
+        assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Removed);
+        assert!(!link.exists());
+        for path in &original {
+            assert_eq!(fs::read(path).unwrap(), b"existing shortcut");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn existing_launcher_is_preserved_byte_for_byte() {
         let (desktop, exe) = fixture();
         let dir = desktop.path();

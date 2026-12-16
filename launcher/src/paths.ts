@@ -213,6 +213,7 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
     if (reloadBindings) invalidateBindings()
     if (key === 'dataDir') {
       state.settingsRequest++
+      state.settingsLoaded = false
       state.values = {}
       state.saveSourcesRequest++
       state.saveSources = null

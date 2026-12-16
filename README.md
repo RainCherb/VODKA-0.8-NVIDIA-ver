@@ -5,9 +5,11 @@
 - [Download the current NVIDIA ver. release](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/releases/latest).
 - [Installation and owner release guide (Russian)](docs/release-rtx-ru.md).
 - [Changes](CHANGELOG.md). In-app checks and installs only use stable releases in this repository. A newer release needs its own increasing tag, matching executables, ZIP and SHA-256 sidecar. Installation always requires confirmation.
-- **Upgrading from v0.8.1, v0.8.2 or v0.8.3:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
+- **Upgrading from v0.8.1 through v0.8.4:** close the game, open the launcher’s version menu and check for updates. Confirm the new version and restart. In v0.8.2 and later both Windows executables report their version under Properties → Details. The product name remains VODKA 0.8 - NVIDIA ver.
 - **Upgrading from v0.8.0 is a one-time manual installation.** The previous launcher cannot follow the repository rename. Verify the archive and extract the full ZIP to a new folder. Run its launcher, select the adjacent core and confirm your game, data and cache paths. Keep the old folder as a fallback.
 - The first installation is manual. Use a new folder, not an existing Americas Launcher or upstream VODKA folder. The edition does not replace another installation.
+
+Version **v0.8.5** integrates [upstream v0.7.6](https://github.com/skuza-oss/vodka/releases/tag/v0.7.6) and gives NVIDIA ver. its own Windows launcher identity and shortcut. The original source credits remain below. For side-by-side installation and verification steps, see the [Russian v0.8.5 guide](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.5/docs/RELEASE-085-RU.md).
 
 Version **v0.8.4** focuses on frame-time consistency without changing graphics presets. See the [Russian performance and A/B guide](https://github.com/RainCherb/VODKA-0.8-NVIDIA-ver/blob/v0.8.4/docs/PERFORMANCE-084-RU.md).
 

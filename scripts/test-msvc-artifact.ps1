@@ -66,6 +66,11 @@ try {
             throw "Staged $file differs from the packed executable."
         }
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+        $product = 'VODKA 0.8 - NVIDIA ver.'
+        $description = if ($file -ceq 'vodka.exe') { "$product (Runtime)" } else { $product }
+        if ($info.ProductName -cne $product -or $info.FileDescription -cne $description) {
+            throw "$file has incorrect Windows product or description: $($info.ProductName) / $($info.FileDescription)"
+        }
         foreach ($kind in 'File', 'Product') {
             $parts = foreach ($part in 'Major', 'Minor', 'Build', 'Private') {
                 $info.("${kind}${part}Part")

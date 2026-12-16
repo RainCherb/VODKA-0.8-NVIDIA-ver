@@ -4665,6 +4665,30 @@ mod tests {
     }
 
     #[test]
+    fn cinematic_horn_yields_to_navigation_wheels_and_passenger_bindings() {
+        let press = |b: &Bindings, seat, cinematic, wheel, keys: &[KeyState]| {
+            eval_pad(
+                b, |vk| key_held(keys, vk), keys, seat, cinematic, wheel,
+                UiMode::None, PadState::default(), 0, [0.0; 2], GameplayControls::default(),
+            )
+        };
+        let stock = stock_bindings();
+        let pad = press(&stock, Seat::Driver, true, false, &[ks(b'N'), ks(b'W'), ks(0xA2)]);
+        assert_eq!(pad.buttons, LEFT_STICK);
+        assert_eq!((pad.right_trigger, pad.left_y), (1.0, -1.0));
+
+        let shared = parse("Horn = E\nDpadRight = E, Right\nDpadDown = Down\n").unwrap();
+        let e = [ks(b'E')];
+        for cinematic in [false, true] {
+            assert_eq!(press(&shared, Seat::Driver, cinematic, false, &e).buttons, LEFT_STICK);
+            assert_eq!(press(&shared, Seat::Driver, cinematic, true, &e).buttons, RIGHT);
+            assert_eq!(press(&shared, Seat::Passenger, cinematic, false, &e).buttons, RIGHT);
+            let nav = press(&shared, Seat::Driver, cinematic, false, &[ks(b'E'), ks(40)]);
+            assert_eq!(nav.buttons, DOWN | RIGHT);
+        }
+    }
+
+    #[test]
     fn driving_remaps_gas_brake_lean_handbrake_and_cinematic_auto_drive() {
         let b = stock_bindings();
         let keys = [ks(b'W'), ks(0xA0), ks(0x20)];

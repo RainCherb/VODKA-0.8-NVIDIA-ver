@@ -691,6 +691,18 @@ static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 /// concurrent making to be retried, never clear a published unrelated view.
 static MIP_VERSIONS: [AtomicU64; 1 << 14] = [const { AtomicU64::new(0) }; 1 << 14];
 
+/// An unmade view may become available without moving a staged slot.
+/// Retry placeholders without invalidating unrelated buffer or texture views.
+static PUBLISHED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn published() -> u64 {
+    PUBLISHED.load(Acquire)
+}
+
+pub(crate) fn note_published() {
+    PUBLISHED.fetch_add(1, Release);
+}
+
 fn mip_version(handle: u64) -> &'static AtomicU64 {
     &MIP_VERSIONS[handle as usize % MIP_VERSIONS.len()]
 }
@@ -727,6 +739,7 @@ pub(crate) fn mips_changed(handles: &[u64]) {
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
     }
+    note_published();
 }
 
 fn clear_answer(entry: Option<&Entry>, generation: u32) {
@@ -2367,26 +2380,15 @@ impl Mine {
     }
 }
 
-/// Clears entry `e`'s published key if it still answers `generation`.
-fn clear_released_key(e: &Entry, generation: u32) {
-    let key = e.key.load(Acquire);
-    if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-        moved_now();
-        count(N::Cleared);
-    }
-}
-
 /// The title released a resource whose views were table entries
 /// (`super::forget`): entry `i`'s view of `generation` answers no more.
-/// Called with the view table locked; returns whether entry `i`'s page
-/// exists so the caller can retire any kept view after dropping `VIEWS`.
+/// Called with the view table locked. Returns whether the page exists so
+/// the caller can retire any kept view after dropping `VIEWS`.
 pub(crate) fn forgot(i: u32, generation: u32) -> bool {
     count(N::Releases);
-    let Some(e) = entry_made(i) else {
-        return false;
-    };
-    clear_released_key(e, generation);
-    true
+    let entry = entry_made(i);
+    clear_answer(entry, generation);
+    entry.is_some()
 }
 
 /// Retires table entry `i`'s kept view for `generation` after `VIEWS` has
@@ -2405,7 +2407,7 @@ fn forgot_in(
     if (held.as_ref()?.key >> 32) as u32 != generation {
         return None;
     }
-    clear_released_key(e, generation);
+    clear_answer(Some(e), generation);
     e.used.store(0, Relaxed);
     // Its key cleared, then its place: it answers no more, and ends.
     e.view.store(std::ptr::null_mut(), Release);
@@ -3256,9 +3258,11 @@ mod tests {
     fn mip_exchange_catches_concurrent_making_without_flushing_buffer_history() {
         let handle = crate::mips::HANDLE | (1 << 24) | 37;
         let stamp = seq();
+        let publication = published();
         let before = mip_version(handle).load(SeqCst);
         let neighbor = mip_version(handle + 1).load(SeqCst);
         mips_changed(&[handle]);
+        assert_ne!(published(), publication);
         assert_eq!(seq(), stamp);
         assert!(met_while_made((handle, handle + 1), stamp, before));
         assert!(!met_while_made((handle + 1, handle + 2), stamp, neighbor));
@@ -3446,7 +3450,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get_or_insert_with(Ranged::default)
-                .insert(idx, 1, a, b);
+                .insert(idx, (key_val >> 32) as u32, a, b);
         }
         let kept = fake_kept(key_val, range);
         // Write order matches `put_kept`: held entry, then `view`, then `key`.
@@ -3528,6 +3532,9 @@ mod tests {
         let token = Box::new(1u8);
         let resource = std::ptr::from_ref(token.as_ref()) as usize;
         let [idx, generation] = super::super::VIEWS.lock().unwrap().entry(View::Shader(resource, None));
+        // The alias pool needs these keys before resource release calls forget.
+        let key = u64::from(generation) << 32 | u64::from(idx);
+        assert_eq!(super::super::pool_view_keys(resource), [key]);
         let range = (0x2000, 0x2100);
         let mut live = Live::default();
         live.begin();
@@ -3562,6 +3569,7 @@ mod tests {
         });
 
         assert!(matches!(take_kept(idx, generation), Got::Gone));
+        assert!(super::super::pool_view_keys(resource).is_empty());
         assert!(e.view.load(Acquire).is_null(), "released view pointer must be cleared");
         assert!(e.kept.lock().unwrap().is_none(), "released kept view must retire immediately, not wait for sweep");
         assert_eq!(page.live.load(Acquire), 0, "page live count must return to zero on retirement");

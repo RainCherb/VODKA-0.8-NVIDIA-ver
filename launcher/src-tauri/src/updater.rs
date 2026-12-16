@@ -860,6 +860,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
     let archive = temp.reopen().context("Reopening downloaded update archive")?;
     let package = install::unpack(archive, Some(tag))?;
 
+    let rollback_owner = crate::instance::rollback_owner(app, tag)?;
     let transaction = begin_file_transaction()?;
     emit_progress(
         app,
@@ -883,7 +884,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, tag: &
             0,
             None,
         );
-        restart_with_clean_pack(&install_dir, &shaders, || crate::instance::restart(app, exe))
+        restart_with_clean_pack(&install_dir, &shaders, || crate::instance::restart(app, exe, rollback_owner.as_ref()))
     })?;
     drop(transaction);
     app.exit(0);

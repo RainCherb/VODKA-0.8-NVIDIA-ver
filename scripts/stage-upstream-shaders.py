@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
-RELEASE_SHA256 = "7470b853d01d175240aa90221274b3f174489d6c28a905cfe10da053b3536607"
+RELEASE_SHA256 = "7424562edf1573cb1d5254295c37c36cba9babbf3b1a753a00c5515a9a706b72"
 PACK_SHA256 = "0fa6e8f72eff21e413135767c7817a0e5c7a4218c5299b8c17e45dd4eca0fbd5"
 SHADER_TREE = "1f490dd148d450e44c67afd7406a0cc57228558f"
 RETIRED_BLOB = "d4c94d34c3f5e67f16473f8b7e742d5a30879fdf"
@@ -24,7 +24,7 @@ def stage(repo, archive, output):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
     if [git("rev-parse", f"HEAD:{path}") for path in tracked] != [SHADER_TREE, RETIRED_BLOB]:
-        raise ValueError("Current shader sources or retired list do not match upstream v0.7.5")
+        raise ValueError("Current shader sources or retired list do not match upstream v0.7.6")
     if git("status", "--porcelain", "--untracked-files=all", "--", *tracked):
         raise ValueError("Clean shader sources required")
     with archive.open("rb") as stream:
@@ -70,7 +70,7 @@ def stage(repo, archive, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="Verified upstream v0.7.5 vodka-win64.zip")
+    parser.add_argument("archive", type=Path, help="Verified upstream v0.7.6 vodka-win64.zip")
     parser.add_argument("output", type=Path, help="New directory for the shader payload")
     args = parser.parse_args()
     count = stage(Path(__file__).resolve().parents[1], args.archive, args.output)

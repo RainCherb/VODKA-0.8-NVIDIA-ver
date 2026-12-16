@@ -6,7 +6,7 @@ import test from 'node:test'
 import { Script, createContext } from 'node:vm'
 import ts from 'typescript'
 import * as plan from '../src/runtimePlan.ts'
-import { friendlyDescriptions, segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
+import { friendlyDescriptions, hdrSliderFields, segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
@@ -23,7 +23,7 @@ const script = new Script(launcherScript(handlers.map(node => node.getText()).jo
 
 function session(gpu = 'NVIDIA GeForce RTX 3060', settings = {}) {
   const app = {
-    ...plan, friendlyDescriptions, titleSwitchOff, segmentedTitleControls, t: String,
+    ...plan, friendlyDescriptions, hdrSliderFields, titleSwitchOff, segmentedTitleControls, t: String,
     config: { launch: { dlssInt8: 'off', useMfgUnlocker: false }, paths: { larpExe: 'C:/VODKA NVIDIA/vodka.exe' } },
     boot: { platform: { agility: true, runnerChoices: [] } }, hardware: { vendorId: 0x10de, gpu }, hardwarePending: false,
     values: { reflex: 'boost', upscaler: 'dlss', frame_generation: 'off', frame_generator: 'default', ...settings },

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { advancedEngineFields, graphicsTabFields, postfxFields, upscalingTabFields, worldFields } from '../src/controls.ts'
+import { advancedEngineFields, graphicsTabFields, hdrSliderFields, postfxFields, upscalingTabFields, worldFields } from '../src/controls.ts'
 import { ShaderStats } from '../src/shaderStats.ts'
 import { hasNativeMfg } from '../src/runtimePlan.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
@@ -25,7 +25,7 @@ function fixture(nvidia = true) {
   const elements = {}
   const writes = []
   const state = {
-    advancedEngineFields, graphicsTabFields, postfxFields, upscalingTabFields, worldFields, elements, writes, hasNativeMfg,
+    advancedEngineFields, graphicsTabFields, hdrSliderFields, postfxFields, upscalingTabFields, worldFields, elements, writes, hasNativeMfg,
     hardware: nvidia ? { gpu: 'GeForce RTX 4070 Ti', vendorId: 0x10de } : undefined,
     ready: true, hardwarePending: false, values: { frame_rate: '40' }, pendingSettingWrites: {},
     config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache' } },

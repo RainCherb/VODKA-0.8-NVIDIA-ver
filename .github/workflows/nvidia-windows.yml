@@ -3,7 +3,7 @@ name: Windows MSVC candidate
 on:
   workflow_dispatch:
   push:
-    branches: [build/msvc-084]
+    branches: [build/msvc-085]
 
 # No PR triggers, upload credentials, publishing or release permissions.
 permissions:
@@ -64,9 +64,9 @@ jobs:
           }
       - name: Stage only the exact pinned shader set
         run: |
-          $source = Join-Path $env:RUNNER_TEMP 'upstream-v075.zip'
+          $source = Join-Path $env:RUNNER_TEMP 'upstream-v076.zip'
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
-          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.5/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
+          Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.6/vodka-win64.zip' -OutFile $source -MaximumRetryCount 2
           python -B scripts/stage-upstream-shaders.py $source $pack
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected shader source or payload.' }
       - name: Verify the optional NVIDIA runtime without loading or packaging it
@@ -76,7 +76,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           # The GPU-only reference test is intentionally marked #[ignore].
-          $tests = cargo test --locked -p larp-gpu --lib -- framewarp:: dlssfg::tests:: streamline::tests:: overlay::perf:: pipeline::manifest::tests:: v084_ --test-threads=1 --format pretty
+          $tests = cargo test --locked -p larp-gpu --lib -- framewarp:: dlssfg::tests:: streamline::tests:: overlay::perf:: pipeline::manifest::tests:: drivercache::tests:: v084_ --test-threads=1 --format pretty
           $exitCode = $LASTEXITCODE
           $tests
           if ($exitCode -ne 0) { throw 'Frame Warp or GPU contract tests failed.' }
@@ -90,6 +90,26 @@ jobs:
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'verified-shaders'
           ./scripts/build-release.ps1 -NvidiaPortable -SkipInstaller -ShaderOutputDir $pack
+      - name: Test native launcher identity and 0.8.4 upgrade handoff
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          $tests = cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- v085_ --test-threads=1 --format pretty
+          $exitCode = $LASTEXITCODE
+          $tests
+          if ($exitCode -ne 0) { throw 'The Windows v0.8.5 identity tests failed.' }
+          $required = @(
+            'v085_portable_process_sets_the_edition_app_id',
+            'v085_shell_link_has_the_launcher_app_id_icon_and_working_directory',
+            'v085_quick_play_leaves_both_original_links_untouched',
+            'v085_ordinary_launch_ignores_shared_identity_but_updates_consume_exact_tickets',
+            'v085_rollback_reserves_only_the_pre_split_namespace',
+            'v085_fresh_zip_never_silently_selects_the_other_runner_or_data',
+            'v085_update_copies_only_a_matching_profile_and_never_replaces_one'
+          )
+          foreach ($case in $required) {
+            if (-not ($tests -cmatch "^test .*::${case} \.\.\. ok$")) { throw "Required test did not pass: $case" }
+          }
       - name: Verify the packaged pair and native runtime entry point
         run: ./scripts/test-msvc-artifact.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
