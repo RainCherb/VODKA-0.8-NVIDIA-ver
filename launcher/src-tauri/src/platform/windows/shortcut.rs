@@ -75,6 +75,8 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
     let mut data = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut data)?;
     if data.is_empty() || data.len() as u64 > LIMIT {
+        #[cfg(test)]
+        eprintln!("Shortcut bytes: {}", data.len());
         return Ok(None);
     }
     with_link(|link, _| {
@@ -84,18 +86,23 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
         // SAFETY: the buffers live through each call. Do not resolve or execute the target.
         unsafe {
             let stream = SHCreateMemStream(Some(&data)).context("Reading the desktop shortcut")?;
-            if link.cast::<IPersistStream>()?.Load(&stream).is_err() {
+            if let Err(_error) = link.cast::<IPersistStream>()?.Load(&stream) {
+                #[cfg(test)]
+                eprintln!("Shortcut IPersistStream.Load failed: {_error}");
                 return Ok(None);
             }
             link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             link.GetArguments(&mut args)?;
             link.GetDescription(&mut description)?;
         }
-        if Path::new(&string(&target)) != exe {
-            return Ok(None);
-        }
+        let target = string(&target);
         let args = string(&args);
         let description = string(&description);
+        #[cfg(test)]
+        eprintln!("Shortcut stream: target {target:?}, wanted {exe:?}, args {args:?}, description {description:?}");
+        if Path::new(&target) != exe {
+            return Ok(None);
+        }
         if args.is_empty() {
             return Ok(Some(Entry::Launcher));
         }
@@ -113,12 +120,19 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
             let id = link
                 .cast::<IPropertyStore>()?
                 .GetValue(&PKEY_AppUserModel_ID)?;
-            Ok((id.to_string() == APP_ID
-                && Path::new(&string(&icon)) == exe
+            let id = id.to_string();
+            let folder = string(&folder);
+            let icon = string(&icon);
+            let hotkey = link.GetHotkey()?;
+            let show = link.GetShowCmd()?;
+            #[cfg(test)]
+            eprintln!("Shortcut stream: id {id:?}, folder {folder:?}, icon {icon:?}, index {index}, flags {flags:#x}, hotkey {hotkey}, show {show:?}");
+            Ok((id == APP_ID
+                && Path::new(&icon) == exe
                 && index == 0
-                && Some(Path::new(&string(&folder))) == exe.parent()
-                && link.GetHotkey()? == 0
-                && link.GetShowCmd()? == SW_SHOWNORMAL
+                && Some(Path::new(&folder)) == exe.parent()
+                && hotkey == 0
+                && show == SW_SHOWNORMAL
                 && flags & SLDF_RUNAS_USER.0 as u32 == 0)
                 .then_some(Entry::QuickPlay))
         }
